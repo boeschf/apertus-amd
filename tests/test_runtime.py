@@ -133,7 +133,7 @@ def test_batch_is_thin_and_submitted_once(prepared, tmp_path, monkeypatch, reser
     assert ("#SBATCH --dependency=afterany:98765" in script) == bool(dependency)
     assert ("#SBATCH --exclude=nid002418" in script) == bool(exclude)
     assert ("#SBATCH --nodelist=nid002412,nid002414" in script) == bool(nodelist)
-    assert "#SBATCH --uenv-passthrough=ignore" in script
+    assert "#SBATCH --uenv-passthrough" not in script  # husk sbatch rejects this directive
     assert "apertus_amd.runs" in script and "--num-layers" not in script
 
 
