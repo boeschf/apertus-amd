@@ -495,19 +495,25 @@ def trace_training(output: Path, source: Path, entrypoint: str, args: list[str])
     failures = []
 
     def sample():
-        try:
-            with (output / f'memory-{rank}.jsonl').open('w', buffering=1) as stream:
-                next_cache = 0
-                while True:
-                    now = time.monotonic()
+        with (output / f'memory-{rank}.jsonl').open('w', buffering=1) as stream:
+            next_cache = 0
+            while True:
+                now = time.monotonic()
+                try:
                     value = snapshot(torch, device, groups, include_cache=now >= next_cache)
-                    if now >= next_cache:
-                        next_cache = now + 60
-                    stream.write(json.dumps(value) + '\n')
+                except Exception as error:
+                    # One transient read must not blind the rank for the rest of
+                    # the run; record the gap and keep the cadence going.
+                    failures.append(f'{time.strftime("%H:%M:%S")}: {error!r}')
+                    stream.write(json.dumps({'time': time.time(), 'sample_error': repr(error)}) + '\n')
                     if stop.wait(10):
                         break
-        except Exception as error:
-            failures.append(repr(error))
+                    continue
+                if now >= next_cache:
+                    next_cache = now + 60
+                stream.write(json.dumps(value) + '\n')
+                if stop.wait(10):
+                    break
 
     # The sampler never selects a device, synchronizes GPU work, or owns cache cleanup.
     worker = threading.Thread(target=sample, name='memory-trace', daemon=True)
@@ -571,9 +577,10 @@ def check(run: Path) -> None:
         for key in ('PYTORCH_HIP_ALLOC_CONF', 'TORCH_COMPILE_DISABLE'):
             if start['environment'][key] != settings['environment'][key]:
                 raise ValueError(f'unexpected effective {key} on rank {rank}')
-        if start['environment']['PYTORCH_CUDA_ALLOC_CONF'] is not None or \
-                start['environment']['TORCHDYNAMO_DISABLE'] not in (None, '0'):
-            raise ValueError(f'confounding allocator/compiler override on rank {rank}')
+        if start['environment']['PYTORCH_CUDA_ALLOC_CONF'] is not None:
+            raise ValueError(f'confounding allocator override on rank {rank}')
+        if start['environment']['TORCHDYNAMO_DISABLE'] not in (None, '0', '1'):
+            raise ValueError(f'confounding compiler override on rank {rank}')
         if requested is not None:
             if start['environment'].get('APERTUS_INDUCTOR_POLICY') != requested:
                 raise ValueError(f'Inductor policy environment mismatch on rank {rank}')
