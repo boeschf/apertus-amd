@@ -37,6 +37,21 @@ def identity(descriptor: dict) -> str:
     return hashlib.sha256(canonical(descriptor)).hexdigest()
 
 
+TE_BLOB_HASH = re.compile(r"[0-9a-f]{8,64}\Z")
+
+
+def te_ck_jit_key(name: str, path: PurePosixPath) -> str:
+    """Validate a content-addressed TransformerEngine CK-JIT blob and return its object key.
+
+    The loader identifies blobs as <blob>.so.<8+ hex> under XDG_CACHE_HOME/te_ck_jit
+    and recompiles anything else, so mktemp siblings (*.so.<hex>.XXXXXX) and
+    sources are excluded; the blob file name is its own lookup identity.
+    """
+    if len(path.suffixes) != 2 or path.suffixes[0] != ".so" or not TE_BLOB_HASH.fullmatch(path.suffixes[1][1:]):
+        raise ValueError(f"unsupported TE CK-JIT artifact: {name}")
+    return name
+
+
 def object_key(name: str) -> str:
     """Validate a portable artifact name and return its indivisible merge unit."""
     path = PurePosixPath(name)
@@ -48,10 +63,13 @@ def object_key(name: str) -> str:
     if len(parts) == 3 and parts[0] == "triton" and TRITON_KEY.fullmatch(parts[1]):
         if path.suffix in TRITON_SUFFIXES and not any(word in path.name.lower() for word in ("autotun", "pickle")):
             return "/".join(parts[:2])
-    # Only installed AITER modules and source-matched dataset helpers are
-    # portable here. Arbitrary Ninja/Inductor/MIOpen build trees are not.
+    # Only installed AITER modules, content-addressed TransformerEngine CK-JIT
+    # attention blobs, and source-matched dataset helpers are portable here.
+    # Arbitrary Ninja/Inductor/MIOpen build trees are not.
     if len(parts) == 2 and parts[0] == "aiter" and path.suffix == ".so":
         return name
+    if len(parts) >= 2 and parts[-2] == "te_ck_jit" and all(part in {"te_ck_jit", "xdg"} for part in parts[:-1]):
+        return te_ck_jit_key(name, path)
     if len(parts) > 2 and parts[:2] == ("helpers", "megatron") and path.suffix == ".so":
         return name
     raise ValueError(f"unsupported cache artifact: {name}")

@@ -45,7 +45,7 @@ def edf(value: dict, directory: Path) -> str:
                           "/dev/shm:/dev/shm"]}
     if "source_snapshot" in value:
         values["mounts"] += [f"{value['source_snapshot']['directory']}:/apertus/source:ro",
-                              f"{value['data_root']}/cache:/apertus/cache"]
+                              f"{value['cache_root']}:/apertus/cache"]
     if value["validation"]:
         values["mounts"].append(f"{directory}/validation.py:/apertus/validation.py:ro")
     # GL display discovery can block in XOpenDisplay during OFI topology loading.
@@ -79,7 +79,9 @@ def batch_script(value: dict, directory: Path) -> str:
     if resource.get("nodelist"):
         directives["nodelist"] = resource["nodelist"]
     if resource.get("uenv_passthrough"):
-        directives["uenv-passthrough"] = resource["uenv_passthrough"]
+        # husk's sbatch option registry rejects this directive; the container is
+        # selected per-task in the step command, so the setting is advisory here.
+        print("apertus: skipping #SBATCH --uenv-passthrough (unsupported by this scheduler)", file=sys.stderr)
     lines = ["#!/bin/bash", "#SBATCH --exclusive"]
     for key, item in directives.items():
         if any(c in str(item) for c in "\n\r"):
@@ -173,7 +175,7 @@ def run(value: dict, checkout: Path | None = None) -> Path:
     try:
         image_manifest(Path(value["image_path"]), value["image"]["sha256"])
         if value["procedure"]["kind"] != "commands":
-            (root / "cache").mkdir(exist_ok=True)
+            Path(value["cache_root"]).mkdir(parents=True, exist_ok=True)
             source = sources.prepare(value["source"], root / "sources", local=checkout)
             if value["entrypoint"] not in source["files"]:
                 raise ValueError("selected source does not contain entrypoint")

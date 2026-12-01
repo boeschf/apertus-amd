@@ -15,7 +15,7 @@ import time
 
 from . import cache
 from .artifacts import sha256, write_json
-from .config import CACHE_PATHS, phases
+from .config import CACHE_PATHS, compilation_environment, phases
 from .sources import extract
 
 
@@ -260,6 +260,18 @@ def record_environment(output: Path, rank: int, node: int, env: dict) -> None:
                 "SLURM_LOCALID", "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES"}}})
 
 
+def record_buddyinfo(output: Path, rank: int, node: int) -> None:
+    """Retain the kernel buddy allocator free-page counts at rank startup.
+
+    /proc/buddyinfo is a node-wide view, so the ranks sharing a node write
+    identical snapshots; per-rank files keep the artifact layout uniform.
+    """
+    raw = Path("/proc/buddyinfo").read_text().splitlines()
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    header = f"# rank {rank} node {node} host {socket.gethostname()} at {stamp}"
+    (output / f"buddyinfo-{rank}.txt").write_text("\n".join([header] + raw) + "\n")
+
+
 def native_command(settings: dict, output: Path, index: int, rank: int, env: dict) -> None:
     """Run one image executable; the host collects evidence even if MPI aborts this step."""
     command = settings["procedure"]["commands"][index]
@@ -470,6 +482,7 @@ def main() -> None:
         output = output / str(index)
         output.mkdir(exist_ok=True)
         record_environment(output, rank, node, env)
+        record_buddyinfo(output, rank, node)
         if world != settings["resources"]["nodes"] * settings["resources"]["gpus_per_node"]:
             raise ValueError("Slurm task count differs from planned layout")
         if settings["launch"]["job_id"] and os.environ["SLURM_JOB_ID"] != settings["launch"]["job_id"]:
@@ -494,6 +507,7 @@ def main() -> None:
         if settings["launch"]["job_id"] and owner["job_id"] != settings["launch"]["job_id"]:
             raise ValueError("allocation differs from selected job")
         record_environment(output, rank, node, env)
+        record_buddyinfo(output, rank, node)
         try:
             with preserve_affinity(affinity) as initial_affinity:
                 import torch
@@ -510,9 +524,10 @@ def main() -> None:
         env.setdefault("MAX_JOBS", cpus)
         affinity["thread_defaults"]["effective"] = {k: env[k] for k in ("OMP_NUM_THREADS", "MAX_JOBS")}
         write_json(output / f"affinity-{rank}.json", affinity)
-        descriptor = {"format": cache.SCHEMA, "adapter": 3, "image": settings["image"]["sha256"],
+        descriptor = {"format": cache.SCHEMA, "adapter": 4, "image": settings["image"]["sha256"],
                       "source": settings["source_snapshot"]["sha256"], "gpu": gpu.gcnArchName,
-                      "environment": settings["environment"], "prepare": settings["prepare"]}
+                      "environment": compilation_environment(settings["environment"]),
+                      "prepare": settings["prepare"]}
         identities = exchange(session, "identity", rank, world, {"key": cache.identity(descriptor)}, timeout)
         if len({item["key"] for item in identities}) != 1:
             raise ValueError("ranks disagree on cache compatibility")

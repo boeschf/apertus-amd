@@ -123,7 +123,8 @@ Inspect `output/launcher.log` and trial `rank-*.log` files when a run fails.
 ### Compiler cache
 
 The shared compiler cache reduces startup time by reusing compiled code across compatible runs and experiments.
-It stores portable Triton kernel groups, compiled AITER modules, and source-matched Megatron dataset helpers under `<data-root>/cache/`.
+It stores portable Triton kernel groups, compiled AITER modules, content-addressed TransformerEngine CK-JIT attention blobs, and source-matched Megatron dataset helpers.
+The store lives at the `[cache].root` site setting (default: a `cache/` directory beside the data root, for example `artifacts/experiment-data/cache/`), so arms of different experiment directories can publish into one store.
 Each rank restores these into a private cache in job-owned node-local scratch and compiles any missing specializations there.
 After execution and any requested checks pass, the runner collects supported artifacts and atomically publishes a new immutable cache generation.
 Mutable autotuning state and arbitrary build trees stay private.
@@ -133,7 +134,8 @@ Checks and publication have separate bounded stage waits, and publication runs i
 Cache mode defaults to `auto`: restore a compatible generation if available, otherwise start cold.
 `--cache-mode cold` bypasses restoration; `--cache-mode warm` requires an existing compatible generation.
 New compiler keys are added to the cache, while existing complete objects win if independent builds differ.
-Compatibility includes image, source, GPU target, and configured environment/preparation; different tensor sizes can add new specializations in the same namespace.
+Compatibility includes image, source, GPU target, and the compilation-relevant part of the configured environment/preparation.
+Transport, logging, allocator, and launch-policy settings (for example `NCCL_P2P_DISABLE`, `NCCL_DEBUG`, `UCCL_*`, `TORCH_LOGS`) are excluded from compatibility, so matched arms that differ only in those keys share one namespace; different tensor sizes can add new specializations in the same namespace.
 
 To compare cold and warm numerical results, run the same restart experiment twice, then pass the successful cold run directory to the warm invocation:
 

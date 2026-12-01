@@ -12,6 +12,51 @@ CACHE_PATHS = {"TMPDIR": "tmp", "XDG_CACHE_HOME": "xdg", "TRITON_CACHE_DIR": "tr
                "AITER_JIT_DIR": "aiter", "MIOPEN_USER_DB_PATH": "miopen-db", "MIOPEN_CUSTOM_CACHE_DIR": "miopen"}
 RESERVED_ENV = {*CACHE_PATHS, "PYTHONPATH", "RANK", "LOCAL_RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT",
                 "ROCR_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "CUDA_VISIBLE_DEVICES", "HWLOC_COMPONENTS"}
+# Transport, logging, allocator, and launch-policy settings that cannot change
+# which code compiles. They are excluded from compiler-cache compatibility so
+# matched arms that differ only in these keys (for example NCCL_P2P_DISABLE,
+# debug verbosity, or a profiling wrapper) share one cache namespace.
+NON_COMPILATION_ENV = frozenset({
+    "NCCL_DEBUG", "NCCL_DEBUG_SUBSYS", "NCCL_DEBUG_FILE", "NCCL_COLLTRACE",
+    "NCCL_COLLTRACE_TRACEFILE", "NCCL_COLLTRACE_THRESHOLD",
+    "NCCL_P2P_DISABLE", "NCCL_P2P_LEVEL",
+    "NCCL_SHM_DISABLE", "NCCL_NET", "NCCL_SOCKET_IFNAME", "NCCL_PROTO",
+    "NCCL_ALGO", "NCCL_NCHANNELS_PER_NET_PEER", "NCCL_NSOCKS_PERTHREAD",
+    "NCCL_SOCKET_NTHREADS", "NCCL_CROSS_NIC", "NCCL_RUNTIME_CONNECT",
+    "NCCL_MIN_NCHANNELS", "NCCL_MAX_NCHANNELS", "NCCL_BUFFSIZE",
+    "FI_PROVIDER",
+    "UCCL_EP_TRANSPORT", "UCCL_SOCKET_IFNAME", "UCCL_CXI_THREADING",
+    "UCCL_DEBUG", "UCCL_DEBUG_SUBSYS", "UCCL_EP_CONFIG_CHECK",
+    "UCCL_EP_ENABLE_AGGRESSIVE_ATOMIC",
+    "UCCL_EP_DISPATCH_CONFIG", "UCCL_EP_COMBINE_CONFIG",
+    "UCCL_EP_CPU_TIMEOUT_SECS",
+    "GPU_MAX_HW_QUEUES",
+    "UCCL_EP_DEDICATED_NIC_PER_GPU",
+    "TORCHDYNAMO_DISABLE",
+    "TORCH_LOGS", "APERTUS_COMPILE_TRACE",
+    "APERTUS_GPU_MEM_CAP_GIB",
+    "NCCL_ASYNC_ERROR_HANDLING", "TORCH_NCCL_ASYNC_ERROR_HANDLING",
+    "TORCH_NCCL_DUMP_ON_TIMEOUT", "TORCH_NCCL_DEBUG_INFO_TEMP_FILE",
+    "TORCH_NCCL_ENABLE_TIMING", "TORCH_NCCL_TRACE_BUFFER_SIZE",
+    "MALLOC_ARENA_MAX", "MALLOC_TRIM_THRESHOLD_",
+    "NCCL_NET_GDR_LEVEL", "NCCL_SHM_DISABLE",
+    "NCCL_P2P_LEVEL", "NCCL_PXN_DISABLE", "NCCL_NET_FORCE_FLUSH",
+    "TORCH_FR_DUMP_TEMP_FILE", "TORCH_NCCL_WAIT_TIMEOUT_DUMP_MILSEC",
+    "BEVERIN_COMM_WARMUP", "BEVERIN_COMM_WARMUP_PARTS", "SS_BALLAST_GB",
+    # Worker-pool sizing caps parallel compilation, never the emitted code; keep
+    # a MAX_JOBS=16 warmup arm in the same namespace as the production arms.
+    "MAX_JOBS", "OMP_NUM_THREADS",
+})
+# Prefix wildcards covering whole transport families without enumerating them.
+NON_COMPILATION_PREFIXES = ("FI_", "OFI_", "OMPI_MCA_", "PMIX_MCA_", "RCCL_", "HSA_",
+                            "NCCL_NVLS", "NCCL_CUMEM", "NCCL_LAUNCH", "NCCL_CHECKS",
+                            "NCCL_TOPO", "NCCL_GPU")
+
+
+def compilation_environment(environment: dict) -> dict:
+    """Keep only settings that can change which code compiles."""
+    return {name: value for name, value in environment.items()
+            if name not in NON_COMPILATION_ENV and not name.startswith(NON_COMPILATION_PREFIXES)}
 
 
 def option(args: list[str], name: str, default=None):
@@ -150,10 +195,13 @@ def resolve(experiment: Path, *, site: Path = Path("config.toml"), **overrides) 
     if ".." in scratch.parts or not scratch.is_relative_to("/dev/shm") or scratch == Path("/dev/shm"):
         raise ValueError("scratch_root must be a dedicated /dev/shm subdirectory")
     root = Path(overrides["data_root"]) if overrides.get("data_root") else site.parent / settings["data_root"]
+    explicit = settings["cache"].get("root")
+    cache_root = Path(explicit) if explicit else root.parent / "cache"
     image = value["image"]
     image_path = Path(settings["image_stores"][image["store"]]) / "objects/sha256" / image["sha256"] / "image.sqsh"
     return {"experiment": name, **value, "validation": validation, "environment": env, "resources": resources,
             "image_path": str(image_path.resolve()), "data_root": str(root.resolve()),
+            "cache_root": str(cache_root.resolve()),
             "scratch_root": str(scratch), "cache": {**settings["cache"], "mode": mode},
             "launch": {"job_id": job_id, "submit": bool(overrides.get("submit"))},
             "compare_run": str(Path(overrides["compare_run"]).resolve()) if overrides.get("compare_run") else None}
