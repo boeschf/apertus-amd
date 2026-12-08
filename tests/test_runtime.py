@@ -133,6 +133,21 @@ def test_cache_probe_requires_validation_and_only_seed_publishes(
     assert calls == (["check", "publish"] if expected == "published" else ["check"])
 
 
+def test_cold_cache_probe_does_not_publish_when_validation_fails(tmp_path, monkeypatch):
+    def child(command, *args, **kwargs):
+        assert "check" in command
+        raise ValueError("invalid training evidence")
+
+    monkeypatch.setattr(runtime, "child", child)
+    settings = {"cache": {"timeout": 1, "max_gb": 1, "mode": "cold"},
+                "procedure": {"kind": "cache_probe"}, "validation": True, "resources": {"time": "01:00:00"}}
+    result = {"status": "passed", "cache": {"descriptor": {}, "generation": None}}
+    with pytest.raises(ValueError, match="invalid training evidence"):
+        runtime.complete(settings, tmp_path, tmp_path, tmp_path, rank=0, source=tmp_path, env={},
+                         gathered=[{"bundles": ["unused"], "errors": []}], result=result)
+    assert not (tmp_path / "publication-request.json").exists()
+
+
 def test_interruption_waits_for_child_before_returning(tmp_path, monkeypatch):
     events = []
     class Process:

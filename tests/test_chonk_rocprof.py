@@ -11,8 +11,9 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from apertus_amd import experiment_inputs
+from apertus_amd import cache, experiment_inputs, runtime
 from apertus_amd.config import require_launchable, resolve
+from apertus_amd.runs import edf
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -25,11 +26,14 @@ def _snapshot(profile):
 
 
 def _cache_and_binding(profile):
-    """Launch overrides per profile: the padded-source profile starts cold; mem-bind profiles bind memory."""
+    """Select each profile's cache mode, memory binding, and optional matched hosts."""
     generation = V["FC2_PAD_GENERATION"] if profile in V["FC2_PAD_PROFILES"] else V["UPDATE2_EAGER_GENERATION"]
-    cache = (dict(cache_mode="cold") if profile == V["VPP2_FC2_PAD"]
-             else dict(cache_mode="warm", cache_generation=generation))
-    return dict(cache, mem_bind="local" if profile in V["MEM_BIND_PROFILES"] else None)
+    options = (dict(cache_mode="cold") if profile in (V["VPP2_FC2_PAD"], V["VPP2_FC2_PAD_REPRO"])
+               else dict(cache_mode="warm", cache_generation=generation))
+    if profile == V["VPP2_FC2_PAD_REPRO"]:
+        options.update(nodelist=V["FC2_PAD_REPRO_HOSTS"], reservation="cscs", cpus_per_task=48,
+                       cpu_bind="map_ldom:0,1,2,3")
+    return dict(options, mem_bind="local" if profile in V["MEM_BIND_PROFILES"] else None)
 
 
 @pytest.mark.parametrize("profile", V["WARM_LAYOUT_PROFILES"])
@@ -66,7 +70,7 @@ def test_profiler_layout_and_launch_guards(profile):
 
     pinned = deepcopy(settings)
     pinned["resources"]["nodelist"] = V["UPDATE2_MATCHED_HOSTS"]
-    with pytest.raises(ValueError, match="profiler allocation"):
+    with pytest.raises(ValueError, match="recorded hosts" if profile == V["VPP2_FC2_PAD_REPRO"] else "profiler allocation"):
         V["timing_screen_profile"](pinned)
     changed = deepcopy(settings)
     changed["args"].remove("--moe-router-force-load-balancing")
@@ -356,11 +360,14 @@ def test_stall_capture_environment_is_pinned(profile):
     settings = resolve(ROOT / "experiments" / profile, site=ROOT / "config.toml", submit=True, time=time,
                        **_cache_and_binding(profile))
     settings["source_snapshot"] = _snapshot(profile)
-    # The warm compiler-cache key includes the experiment environment, so it must stay unchanged.
-    assert "TORCH_FR_BUFFER_SIZE" not in settings["environment"]
-    assert settings["execution_environment"]["TORCH_FR_BUFFER_SIZE"] == "20000"
-    assert settings["execution_environment"]["TORCH_NCCL_DUMP_ON_TIMEOUT"] == "1"
+    declared = experiment_inputs.declared_execution_environment(settings)
+    assert declared["TORCH_FR_BUFFER_SIZE"] == "20000"
+    assert declared["TORCH_NCCL_DUMP_ON_TIMEOUT"] == "1"
     assert settings["environment"]["NCCL_RUNTIME_CONNECT"] == "0"
+    if profile == V["VPP2_FC2_PAD_REPRO"]:
+        assert settings["environment"]["TORCH_FR_BUFFER_SIZE"] == "20000"
+    else:
+        assert "TORCH_FR_BUFFER_SIZE" not in settings["environment"]
     if profile in (V["VPP2_GEMM_TUNE"], V["VPP2_TUNED"], V["VPP2_FC2_PAD"]):
         with pytest.raises(ValueError, match="launch blocked"):
             require_launchable(settings)
@@ -368,12 +375,13 @@ def test_stall_capture_environment_is_pinned(profile):
         require_launchable(settings)
     assert V["timing_screen_profile"](settings)
     changed = deepcopy(settings)
-    changed["environment"]["TORCH_FR_BUFFER_SIZE"] = "20000"
+    changed["environment"]["OMP_NUM_THREADS"] = "19"
     with pytest.raises(ValueError, match="unexpected full-layout timing screen inputs"):
         V["timing_screen_profile"](changed)
     changed = deepcopy(settings)
-    changed["execution_environment"]["TORCH_FR_BUFFER_SIZE"] = "10000"
-    changed["legacy_cache_inputs_sha256"] = experiment_inputs.identity_digest(changed)
+    changed.get("execution_environment", changed["environment"])["TORCH_FR_BUFFER_SIZE"] = "10000"
+    if "legacy_cache_inputs_sha256" in changed:
+        changed["legacy_cache_inputs_sha256"] = experiment_inputs.identity_digest(changed)
     with pytest.raises(ValueError, match="unexpected timing screen execution inputs"):
         V["timing_screen_profile"](changed)
 
@@ -760,3 +768,68 @@ def test_fc2_pad_rocprof_profiles_the_warm_padded_run():
                     cache_mode="warm", cache_generation=V["UPDATE2_EAGER_GENERATION"], mem_bind="local")
     with pytest.raises(ValueError):  # the 0aa4b4f generation is keyed to the old archive
         V["timing_screen_profile"](dict(stale, source_snapshot=_snapshot(name)))
+
+
+def test_fc2_pad_reproduction_is_cold_and_does_not_use_the_legacy_cache():
+    def resolved(name):
+        settings = resolve(ROOT / "experiments" / name, site=ROOT / "config.toml", submit=True,
+                           time=V["PROFILE_TIME"], **_cache_and_binding(name))
+        return dict(settings, source_snapshot=dict(_snapshot(name), directory="/review/source"))
+
+    name = V["VPP2_FC2_PAD_REPRO"]
+    settings = resolved(name)
+    historical = resolved(V["VPP2_FC2_PAD"])
+    assert settings["args"] == historical["args"]
+    assert settings["environment"] == historical["environment"] | historical["execution_environment"]
+    assert "execution_environment" not in settings
+    assert experiment_inputs.identity(settings)["gemm_tuning"] == experiment_inputs.identity(historical)["gemm_tuning"]
+    assert settings["source"]["commit"] == historical["source"]["commit"]
+    assert settings["source"]["repository"] == "git@github.com:boeschf/Megatron-LM-MoE.git"
+    assert "launch_blocked" not in settings["procedure"]
+    require_launchable(settings)
+    assert settings["procedure"]["kind"] == "cache_probe"
+    assert settings["cache"]["mode"] == "cold" and "generation" not in settings["cache"]
+    assert "legacy_cache_inputs_sha256" not in settings
+    assert name in V["CALL_TIMER_PROFILES"] and name in V["STALL_CAPTURE_PROFILES"]
+    assert name not in V["ROCPROF_PROFILES"]
+    target = "gfx942:sramecc+:xnack-"
+    descriptor = runtime.compiler_cache_descriptor(settings, target)
+    old_descriptor = runtime.compiler_cache_descriptor(historical, target)
+    assert descriptor["adapter"] == 4 and old_descriptor["adapter"] == 3
+    assert descriptor["execution_inputs"] == experiment_inputs.identity(settings)
+    assert cache.identity(descriptor) != cache.identity(old_descriptor)
+    assert runtime.choose_generation(Path("/unused"), descriptor, "cold")["generation"] is None
+    assert f'"{settings["data_root"]}/cache:/apertus/cache"' in edf(settings, Path("/review/run"))
+    assert V["timing_screen_profile"](settings)
+    recreated = deepcopy(settings)
+    recreated["source_snapshot"]["manifest_sha256"] = V["FC2_PAD_REPRO_MANIFEST"]
+    assert V["timing_screen_profile"](recreated)
+    assert runtime.compiler_cache_descriptor(recreated, target) == descriptor
+    with pytest.raises(ValueError, match="unexpected full-layout timing screen inputs"):
+        V["timing_screen_profile"](dict(historical, source_snapshot=recreated["source_snapshot"]))
+
+
+@pytest.mark.parametrize(("section", "key", "value", "error"), [
+    ("resources", "nodelist", None, "recorded hosts"),
+    ("resources", "reservation", None, "recorded hosts"),
+    ("resources", "cpus_per_task", 47, "48 CPUs per task"),
+    ("resources", "dependency", "afterok:123", "recorded hosts"),
+    ("launch", "submit", False, "new cscs allocation"),
+    ("source_snapshot", "manifest_sha256", "a" * 64, "full-layout timing screen inputs"),
+    ("source_snapshot", "sha256", "a" * 64, "full-layout timing screen inputs"),
+    ("cache", "mode", "warm", "full-layout timing screen inputs"),
+    ("environment", "NCCL_MAX_NCHANNELS", "15", "execution inputs"),
+    ("gemm_tuning", "tunableop", {"sha256": "a" * 64}, "execution inputs"),
+    ("procedure", "kind", "probe", "full-layout timing screen inputs"),
+    ("procedure", "launch_blocked", "historical", "full-layout timing screen inputs"),
+    (None, "execution_environment", {}, "execution inputs"),
+    (None, "legacy_cache_inputs_sha256", V["FC2_PAD_REPRO_EXECUTION_PIN"], "execution inputs"),
+])
+def test_fc2_pad_reproduction_rejects_changed_inputs(section, key, value, error):
+    name = V["VPP2_FC2_PAD_REPRO"]
+    settings = resolve(ROOT / "experiments" / name, site=ROOT / "config.toml", submit=True,
+                       time=V["PROFILE_TIME"], **_cache_and_binding(name))
+    settings["source_snapshot"] = _snapshot(name)
+    (settings if section is None else settings[section])[key] = value
+    with pytest.raises(ValueError, match=error):
+        V["timing_screen_profile"](settings)

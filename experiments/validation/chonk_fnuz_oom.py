@@ -113,15 +113,26 @@ FC2_PAD_SNAPSHOT = (
     "1e6ab5db94228d41f85944413af47a10356477ba1105d9f88a289a9363ce7fcc",
     "c3836a245cc2104860df1e2d0525a261aec8698b44fac53ed673b97a4dae38f3",
 )
+# The retained manifest names the original fork. Recreating it from the new recipe
+# changes only the repository URL, not the tree or archive.
+VPP2_FC2_PAD_REPRO = "chonk-vpp2-fc2pad-repro-777846-m804dfd1abd3c-i910bfcf936d3"
+FC2_PAD_REPRO_MANIFEST = "550c8b3d0ca2cb82cee7c24932d7e8f6bba4e76244b36e45c73c5ed55e1bdaa3"
+FC2_PAD_REPRO_HOSTS = (
+    "nid002920,nid002922,nid002924,nid002926,nid002928,nid002930,nid002932,nid002934,"
+    "nid002956,nid002960,nid002962,nid002964,nid002966,nid002968,nid002984,nid002986"
+)
+FC2_PAD_REPRO_ENV = "85fa22f097bb797fbcae0e2ef9e4eed31765d75b9dcd08a69b3fa628838abc11"
+FC2_PAD_REPRO_EXECUTION_PIN = "9bb1c7ff56f5e0ad800c890e96cd720e17a7052ef65c4e96ff2046f69fdf0939"
 # Compiler cache published by job 777846 for the padded source, and its payload.
 FC2_PAD_GENERATION = "8e09f47d5d9d0063d43223f9059fbb288d732f76259e3614b813f6707fae05e1"
 FC2_PAD_PAYLOAD = "61d4c244047923488b17cc45f067598b3873f92162c5a0ea2f5d1db23c107027"
 # Job 777846 profiled like VPP2_CALLS_ROCPROF (every PP3 rank plus one per other stage, per-call ROCTx ranges),
 # starting from the warm padded-source cache.
 VPP2_FC2_PAD_ROCPROF = "chonk-vpp2-fc2pad-calls-rocprof-m804dfd1abd3c-i910bfcf936d3"
-FC2_PAD_PROFILES = (VPP2_FC2_PAD, VPP2_FC2_PAD_ROCPROF)
-MEM_BIND_PROFILES = (VPP2_MEMBIND, VPP2_FC2_PAD, VPP2_FC2_PAD_ROCPROF)
-VPP2_FITS = (VPP2_OVERLAP_NCCL16, VPP2_GEMM_TUNE, VPP2_KERNARG, VPP2_TUNED, VPP2_MEMBIND, VPP2_FC2_PAD)
+FC2_PAD_PROFILES = (VPP2_FC2_PAD, VPP2_FC2_PAD_ROCPROF, VPP2_FC2_PAD_REPRO)
+MEM_BIND_PROFILES = (VPP2_MEMBIND, *FC2_PAD_PROFILES)
+VPP2_FITS = (VPP2_OVERLAP_NCCL16, VPP2_GEMM_TUNE, VPP2_KERNARG, VPP2_TUNED, VPP2_MEMBIND, VPP2_FC2_PAD,
+             VPP2_FC2_PAD_REPRO)
 # Profiled match of BATCHED_P2P_ROCPROF (job 775429): only overlapped P2P, lazy NCCL and the RCCL cap differ.
 VPP2_OVERLAP_ROCPROF = "chonk-vpp2-ovl-nccl16-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 # Profiled match of VPP2_OVERLAP_ROCPROF (job 777583) plus active GEMM tuning.
@@ -152,7 +163,7 @@ STREAM_WORKSPACE_PROFILES = (VPP4_OVERLAP_WS, VPP4_OVERLAP_STALL, VPP4_OVERLAP_R
                              VPP4_OVERLAP_NCCL16, VPP2_OVERLAP_NCCL16, VPP2_GEMM_TUNE, VPP2_KERNARG, VPP2_TUNED)
 STALL_CAPTURE_PROFILES = (VPP4_OVERLAP_STALL, VPP4_OVERLAP_RELIEF, VPP4_OVERLAP_OWNERS, VPP4_OVERLAP_NCCL16,
                           VPP2_OVERLAP_NCCL16, VPP2_GEMM_TUNE, VPP2_KERNARG, VPP2_TUNED, VPP2_MEMBIND,
-                          VPP2_FC2_PAD)
+                          VPP2_FC2_PAD, VPP2_FC2_PAD_REPRO)
 # Verify the historical declarations but leave all library configuration to the runner.
 HISTORICAL_EXECUTION_PINS = {
     VPP2_BATCHED_TUNED_ROCPROF: "bd1a1ac842badb98a6f000bf03f5b4122a28f0e6b223af4e7c5befb2b7946878",
@@ -4377,7 +4388,8 @@ def timing_screen_profile(frozen):
     steps = (PROFILE_STEPS if profiled else EAGER_PERFORMANCE_STEPS if performance
              else 1 if seed else 4 if name in (*VPP4_FITS, *VPP2_FITS) else 2 if diagnostic else TIMING_SCREEN_STEPS)
     padded_source = name in FC2_PAD_PROFILES
-    cold_layout = name == VPP2_FC2_PAD  # first run of the padded source: no cache for its archive yet
+    repro_777846 = name == VPP2_FC2_PAD_REPRO
+    cold_layout = name in (VPP2_FC2_PAD, VPP2_FC2_PAD_REPRO)
     warm = ((layout_probe and not cold_layout) or performance or name == TIMING_CACHE_WARM
             or (diagnostic and not seed and name != UPDATE2_EAGER_COLD))
     mode = "warm" if warm else "cold"
@@ -4386,6 +4398,7 @@ def timing_screen_profile(frozen):
     source_commit = FC2_PAD_SOURCE if padded_source else UPDATE2_EAGER_SOURCE if eager else POST_COMBINE_SOURCE
     snapshot = (FC2_PAD_SNAPSHOT if padded_source else UPDATE2_EAGER_SNAPSHOT if eager
                 else (POST_COMBINE_TREE, POST_COMBINE_ARCHIVE, POST_COMBINE_MANIFEST))
+    snapshots = (snapshot, (*snapshot[:2], FC2_PAD_REPRO_MANIFEST)) if repro_777846 else (snapshot,)
     resources = {TIMING_SCREEN_RESOURCES}
     if name == TIMING_CACHE_WARM:
         resources.add(TIMING_WARM_REPEAT_RESOURCES)
@@ -4397,7 +4410,14 @@ def timing_screen_profile(frozen):
     if diagnostic or performance:
         resources = {UPDATE2_MATCHED_RESOURCES}
     if layout_probe:
-        if launch_resources.get("nodelist") or any(launch_resources.get(key) != expected for key, expected in {
+        if repro_777846:
+            if (not frozen["launch"]["submit"] or launch_resources.get("nodelist") != FC2_PAD_REPRO_HOSTS
+                    or launch_resources.get("reservation") != "cscs" or launch_resources.get("cpus_per_task") != 48
+                    or any(launch_resources.get(key) for key in ("dependency", "exclude"))):
+                raise ValueError("777846 reproduction requires its recorded hosts in a new cscs allocation with 48 CPUs per task")
+        elif launch_resources.get("nodelist"):
+            raise ValueError("unexpected profiler allocation")
+        if any(launch_resources.get(key) != expected for key, expected in {
             "nodes": 16, "gpus_per_node": 4, "cpus_per_node": 192,
             "time": VPP4_TIME if vpp4 else PROFILE_TIME,
             "account": "csstaff", "partition": "mi300", "memory_gb": 0,
@@ -4443,13 +4463,15 @@ def timing_screen_profile(frozen):
         expected["empty_cache_after_update"] = True
     if diagnostic:
         expected.update(memory_telemetry=True, scratch_telemetry=True)
-    pin = HISTORICAL_EXECUTION_PINS.get(name)
-    if frozen.get("legacy_cache_inputs_sha256") != pin or (
+    legacy_pin = HISTORICAL_EXECUTION_PINS.get(name)
+    pin = FC2_PAD_REPRO_EXECUTION_PIN if repro_777846 else legacy_pin
+    if (repro_777846 and "execution_environment" in frozen) or frozen.get("legacy_cache_inputs_sha256") != legacy_pin or (
         experiment_inputs.identity_digest(frozen) != pin if pin is not None
         else bool(frozen.get("execution_environment") or frozen.get("gemm_tuning"))
     ):
         raise ValueError("unexpected timing screen execution inputs")
-    if (digest(args) != POST_COMBINE_ARGS or digest(frozen["environment"]) != TIMING_SCREEN_ENV
+    environment_digest = FC2_PAD_REPRO_ENV if repro_777846 else TIMING_SCREEN_ENV
+    if (digest(args) != POST_COMBINE_ARGS or digest(frozen["environment"]) != environment_digest
             or (not layout_probe and digest(launch_resources) not in resources)
             or frozen["source"]["commit"] != source_commit
             or frozen["entrypoint"] != "pretrain_gpt.py"
@@ -4461,11 +4483,11 @@ def timing_screen_profile(frozen):
             or (((layout_probe and not cold_layout) or performance or name == UPDATE2_EAGER)
                 and generation != (FC2_PAD_GENERATION if padded_source else UPDATE2_EAGER_GENERATION))
             or (mode == "cold" and "generation" in frozen["cache"])
-            or {k: v for k, v in p.items() if k != "launch_blocked"} != expected
+            or {k: v for k, v in p.items() if k != "launch_blocked" or repro_777846} != expected
             or phases(frozen, Path("/apertus/output")) != [
                 dict(name="probe", output="/apertus/output", extra_args=[])]
             or tuple(frozen["source_snapshot"][k] for k in ("tree", "sha256", "manifest_sha256"))
-            != snapshot):
+            not in snapshots):
         raise ValueError("unexpected full-layout timing screen inputs")
     return True
 
@@ -5346,8 +5368,12 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
     eager = frozen["experiment"] in (*WARM_LAYOUT_PROFILES, *EAGER_TRAINING_PROFILES)
     manifest = (FC2_PAD_SNAPSHOT[2] if frozen["experiment"] in FC2_PAD_PROFILES
                 else UPDATE2_EAGER_SNAPSHOT[2] if eager else POST_COMBINE_MANIFEST)
+    if frozen["experiment"] == VPP2_FC2_PAD_REPRO:
+        manifest = frozen["source_snapshot"]["manifest_sha256"]  # timing_screen_profile pinned this value.
     rank = int(os.environ["RANK"])
-    execution_env = frozen.get("execution_environment", {}) | experiment_inputs.gemm_environment(frozen, output, rank)
+    execution_env = experiment_inputs.declared_execution_environment(frozen) | experiment_inputs.gemm_environment(
+        frozen, output, rank
+    )
     if (argv != frozen["args"] or entrypoint != frozen["entrypoint"]
             or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
             or (eager and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
@@ -5547,6 +5573,8 @@ def check_timing_screen(run):
     elif frozen["experiment"] == VPP2_FC2_PAD:
         scope = (f"{steps}-update VPP2_MEMBIND run on fork commit 804dfd1 (zero-padded FC2 dgrad/wgrad output),"
                  " cold compiler cache; not throughput qualification")
+    elif frozen["experiment"] == VPP2_FC2_PAD_REPRO:
+        scope = f"{steps}-update cold reproduction of 777846 with forced random routing; not throughput qualification"
     elif frozen["experiment"] == VPP2_MEMBIND:
         scope = (f"{steps}-update VPP2 batched-P2P run (RCCL 16 channels, loaded GEMM choices) with srun"
                  " --mem-bind=local, memory samples and per-call timing; not throughput qualification")
@@ -5583,6 +5611,11 @@ def check_timing_screen(run):
         handoffs = [ck_handoff(json.loads((output / f"ck-prewarm-node-{node}.json").read_text()), node)
                     for node in range(WORLD // 4)]
         verify_ck_handoffs(handoffs)
+        if frozen["experiment"] == VPP2_FC2_PAD_REPRO:
+            hosts = sorted(row["hostname"].split(".", 1)[0] for row in handoffs)
+            if hosts != FC2_PAD_REPRO_HOSTS.split(","):
+                raise ValueError("777846 reproduction ran on a different host set")
+            result["hosts"] = hosts
         if (output / "checkpoints").exists() or (output / "checkpoints").is_symlink():
             raise ValueError("unexpected checkpoint output")
         if sha256(run / "auxiliary.py") != KDA_RELEASE["sha256"]:
@@ -5606,7 +5639,7 @@ def check_timing_screen(run):
                     or receipt["kda"] != {k: KDA_RELEASE[k] for k in ("commit", "sha256")}
                     or imports["verified_modules"] <= 0):
                 raise ValueError(f"incomplete timing screen receipt for rank {rank}")
-            expected_env = frozen.get("execution_environment", {}) | experiment_inputs.gemm_environment(
+            expected_env = experiment_inputs.declared_execution_environment(frozen) | experiment_inputs.gemm_environment(
                 frozen, Path("/apertus/output"), rank
             )
             if expected_env:
@@ -5651,7 +5684,10 @@ def check_timing_screen(run):
         if performance:
             result["performance_windows"] = performance_windows(rows)
         later = [row["seconds"] for row in rows[1:]]
-        if later:
+        if frozen["experiment"] == VPP2_FC2_PAD_REPRO:
+            result["comparison_777846"] = dict(cold_updates=rows[:2], settled_updates=rows[2:],
+                                              reference_seconds=[922, 542, 150, 150])
+        elif later:
             result["later_seconds"] = dict(min=min(later), max=max(later), median=median(later), mean=mean(later))
         if frozen["experiment"] in ROCPROF_PROFILES:
             result.update(scope="bounded ROCm traces; not throughput",

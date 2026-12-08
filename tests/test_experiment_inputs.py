@@ -67,6 +67,21 @@ def test_reject_inherited_overrides(key, value):
         experiment_inputs.execution_environment(settings, {key: value})
 
 
+def test_tuned_recipe_supports_managed_settings_in_environment():
+    settings = tuned()
+    settings["environment"].update(settings.pop("execution_environment"))
+    settings.pop("legacy_cache_inputs_sha256")
+    declared = experiment_inputs.execution_environment(settings, {"NCCL_MAX_NCHANNELS": "16"})
+    assert declared["NCCL_MAX_NCHANNELS"] == "16"
+    assert declared["NCCL_RUNTIME_CONNECT"] == "0"
+    assert experiment_inputs.identity(settings)["execution_environment"] == declared
+    with pytest.raises(ValueError, match="NCCL_MAX_NCHANNELS"):
+        experiment_inputs.execution_environment(settings, {"NCCL_MAX_NCHANNELS": "32"})
+    settings["environment"]["TORCH_NCCL_DEBUG_INFO_TEMP_FILE"] = "/elsewhere/watchdog-"
+    with pytest.raises(ValueError, match="watchdog output"):
+        experiment_inputs.resolve(settings, TUNED, settings["environment"])
+
+
 def test_historical_cache_key_and_generation_do_not_change(tmp_path):
     settings = tuned()
     settings["source_snapshot"] = {"sha256": "a" * 64}

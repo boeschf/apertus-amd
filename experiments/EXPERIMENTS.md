@@ -710,6 +710,16 @@ The slowest PP3 peer exceeds the median by 39 ms per call and changes from call 
 On rank 48 the UCCL dispatch and combine kernels are active 257 ms per call, which makes the expert all-to-all the next largest item on PP3 after compute.
 These four-update runs use forced random routing with no balancing loss; they do not replace the normal-routing AMD throughput baseline.
 
+The [cold reproduction of `777846`](chonk-vpp2-fc2pad-repro-777846-m804dfd1abd3c-i910bfcf936d3/experiment.toml) uses the original Megatron commit, image, training arguments and GEMM tables on the same 16 recorded hosts.
+It uses a single `[environment]` table and starts without restoring a shared compiler cache.
+As a cold `cache_probe`, it publishes a generation after validation under a separate adapter-4 key that includes the environment and GEMM table hashes.
+It does not reuse or overwrite the historical cache generation.
+Report cold updates 1–2 separately and compare updates 3 and 4 individually against 150 s (about 1,748 tokens/s/GPU).
+Job `789668` passed on the original 16-host set at 150.39 and 149.69 s for updates 3 and 4, reproducing the target for this forced-random-router workload.
+The cold log reported 907.12 s for update 1 and a 534.18 s mean through update 2, implying 161.23 s for update 2 alone because Megatron does not reset its first interval.
+The run published generation `46facc48be5c668ecc7c124a580e2e9810776c100b97304ab28d8e919b4a189e` under its adapter-4 key.
+This is not normal-routing throughput qualification, and warm reuse was not tested.
+
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.
 It is guarded against relaunch and cannot establish full Chonk fit.
