@@ -833,3 +833,41 @@ def test_fc2_pad_reproduction_rejects_changed_inputs(section, key, value, error)
     (settings if section is None else settings[section])[key] = value
     with pytest.raises(ValueError, match=error):
         V["timing_screen_profile"](settings)
+
+
+def test_quiet_fc2_perf_is_pinned_read_only_without_training_diagnostics(tmp_path):
+    name = V["FC2_QUIET_PERF"]
+    experiment = ROOT / "experiments" / name
+    options = dict(site=ROOT / "config.toml", submit=True, cache_image=True, time=V["EAGER_PERFORMANCE_TIME"],
+                   nodelist=V["FC2_PAD_REPRO_HOSTS"], reservation="cscs", cpus_per_task=48,
+                   cpu_bind="map_ldom:0,1,2,3")
+    with pytest.raises(ValueError, match="exact cache generation"):
+        resolve(experiment, **options, cache_mode="warm")
+    settings = resolve(experiment, **options, cache_mode="warm", cache_generation=V["FC2_QUIET_GENERATION"])
+    settings["source_snapshot"] = dict(_snapshot(V["VPP2_FC2_PAD"]), directory=str(tmp_path / "source"))
+    assert V["timing_screen_profile"](settings)
+    assert name in V["PERFORMANCE_PROFILES"] and name not in (
+        *V["ROCPROF_PROFILES"], *V["CALL_TIMER_PROFILES"], *V["STALL_CAPTURE_PROFILES"], *V["VPP2_FITS"])
+    assert "--moe-router-force-load-balancing" not in settings["args"]
+    assert "--no-overlap-p2p-communication" in settings["args"]
+    assert settings["environment"]["NCCL_DEBUG"] == "WARN"
+    assert settings["environment"]["TORCH_NCCL_ENABLE_TIMING"] == "0"
+    assert "TORCH_LOGS" not in settings["environment"]
+    rendered_edf = edf(settings, tmp_path)
+    assert "TORCH_LOGS" not in rendered_edf
+    assert f'"{settings["data_root"]}/cache:/apertus/cache:ro"' in rendered_edf
+    assert len(V["PERFORMANCE_WINDOWS"]) == 2
+    for mutate in (
+        lambda v: v["cache"].update(mode="cold"),
+        lambda v: v["cache"].update(generation="a" * 64),
+        lambda v: v["procedure"].update(memory_telemetry=True),
+        lambda v: v["environment"].update(TORCH_LOGS="recompiles"),
+        lambda v: v["environment"].update(TORCH_LOGS=""),
+        lambda v: v["args"].append("--profile"),
+        lambda v: v["resources"].pop("nodelist"),
+        lambda v: v["resources"].update(time="13:00:00"),
+    ):
+        changed = deepcopy(settings)
+        mutate(changed)
+        with pytest.raises(ValueError, match="unexpected quiet FC2 performance inputs"):
+            V["timing_screen_profile"](changed)

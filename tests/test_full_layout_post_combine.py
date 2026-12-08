@@ -160,7 +160,7 @@ def test_update2_trace_pins_generation_and_measurement_only_recipe(name, tmp_pat
 
 
 @pytest.mark.parametrize("name", [name for name in V["EAGER_TRAINING_PROFILES"]
-                                 if name not in V["EAGER_PERFORMANCE_PROFILES"]])
+                                  if name not in V["PERFORMANCE_PROFILES"]])
 def test_full_eager_training_pins_geometry_and_cache_policy(name, tmp_path):
     reference = update2_plan(V["UPDATE2_PP0_RELIEF"])
     r = reference["resources"]

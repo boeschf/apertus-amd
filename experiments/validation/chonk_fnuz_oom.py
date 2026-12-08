@@ -78,6 +78,8 @@ UPDATE2_EAGER_COLD = "chonk-native-fnuz-update2-eager-cold-i910bfcf936d3"
 EAGER_PERFORMANCE = "chonk-native-fnuz-eager-performance-i910bfcf936d3"
 EAGER_PERFORMANCE_FC1_OFF = "chonk-native-fnuz-eager-performance-fc1-off-i910bfcf936d3"
 EAGER_PERFORMANCE_PROFILES = (EAGER_PERFORMANCE, EAGER_PERFORMANCE_FC1_OFF)
+FC2_QUIET_PERF = "chonk-vpp2-fc2pad-quiet-perf-m804dfd1abd3c-i910bfcf936d3"
+PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES, FC2_QUIET_PERF)
 EAGER_ROCPROF = "chonk-pp-balance-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 BATCHED_P2P_ROCPROF = "chonk-pp-balance-batched-p2p-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 VPP4_FIT = "chonk-vpp4-batched-p2p-fit-m0aa4b4f0546b-i910bfcf936d3"
@@ -123,6 +125,11 @@ FC2_PAD_REPRO_HOSTS = (
 )
 FC2_PAD_REPRO_ENV = "85fa22f097bb797fbcae0e2ef9e4eed31765d75b9dcd08a69b3fa628838abc11"
 FC2_PAD_REPRO_EXECUTION_PIN = "9bb1c7ff56f5e0ad800c890e96cd720e17a7052ef65c4e96ff2046f69fdf0939"
+FC2_QUIET_GENERATION = "46facc48be5c668ecc7c124a580e2e9810776c100b97304ab28d8e919b4a189e"
+FC2_QUIET_PAYLOAD = "ba56f6e758c40b7c302c3a580ef57437d34dba61229ab3aff9793598b371b77e"
+FC2_QUIET_ARGS = "417f408d3fe7cd07ef7f417a1b8bd8f1d6b0748148fc6ad3bded267d3639524b"
+FC2_QUIET_ENV = "c007b4e5747776df138027976e441c52776383dc52c44006dacc6d5d2351ad88"
+FC2_QUIET_EXECUTION_PIN = "8bda575fd6ed3de769ef56aeb362d19e5461622c2d05030ba88fa58eeb00a068"
 # Compiler cache published by job 777846 for the padded source, and its payload.
 FC2_PAD_GENERATION = "8e09f47d5d9d0063d43223f9059fbb288d732f76259e3614b813f6707fae05e1"
 FC2_PAD_PAYLOAD = "61d4c244047923488b17cc45f067598b3873f92162c5a0ea2f5d1db23c107027"
@@ -193,7 +200,7 @@ VPP4_LAYOUT = "Ett|tt|tt|tt|ttt|tt|ttt|ttt|tt|ttt|ttt|ttt|ttt|ttt|ttt|tttL"
 VPP4_TIME = "02:00:00"
 VPP4_TIMEOUT = 6_600
 BATCHED_P2P_FLAG = "--no-overlap-p2p-communication"
-EAGER_TRAINING_PROFILES = (UPDATE2_EAGER, UPDATE2_EAGER_SEED, UPDATE2_EAGER_COLD, *EAGER_PERFORMANCE_PROFILES)
+EAGER_TRAINING_PROFILES = (UPDATE2_EAGER, UPDATE2_EAGER_SEED, UPDATE2_EAGER_COLD, *PERFORMANCE_PROFILES)
 PROFILE_LAYOUT = "Etttt|tttt|ttttt|ttttt|tttttt|tttttt|tttttt|ttttttL"
 PROFILE_RANKS = (0, 16, 32, 48)
 PROFILE_UPDATES = (3, 4)
@@ -825,7 +832,7 @@ def timing_child_timeout(name):
         return VPP4_TIMEOUT
     if name in (*ROCPROF_PROFILES, *VPP2_FITS):
         return PROFILE_TIMEOUT
-    if name in EAGER_PERFORMANCE_PROFILES:
+    if name in PERFORMANCE_PROFILES:
         return EAGER_PERFORMANCE_TIMEOUT
     return 2700
 
@@ -4366,9 +4373,39 @@ def wrap_pp1_kda_backward(original, completion, evidence):
     return completion.wrap_consumer(wrap_first_kda_release(original, completion.emit, evidence), "kda")
 
 
+def fc2_quiet_performance_profile(frozen):
+    """Pin the normal-routing workload, quiet settings and read-only seed."""
+    def digest(value):
+        return sha256_bytes(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+    resources = dict(nodes=16, gpus_per_node=4, cpus_per_node=192, cpus_per_task=48, memory_gb=0,
+                     account="csstaff", partition="mi300", reservation="cscs", nodelist=FC2_PAD_REPRO_HOSTS,
+                     time=EAGER_PERFORMANCE_TIME, cpu_bind="map_ldom:0,1,2,3", mem_bind="local",
+                     distribution="block:block", mpi="pmix", network="disable_rdzv_get", uenv_passthrough="ignore")
+    procedure = dict(kind="cache_probe", timeout=EAGER_PERFORMANCE_TIMEOUT, gpu_identity_timeout=600,
+                     validation="../validation/chonk_fnuz_oom.py", auxiliary_source=KDA_RELEASE)
+    snapshot = tuple(frozen["source_snapshot"][k] for k in ("tree", "sha256", "manifest_sha256"))
+    if (frozen["resources"] != resources or frozen["launch"] != {"submit": True, "job_id": None}
+            or frozen["procedure"] != procedure or frozen["cache"].get("mode") != "warm"
+            or frozen["cache"].get("generation") != FC2_QUIET_GENERATION
+            or frozen["source"]["commit"] != FC2_PAD_SOURCE
+            or snapshot not in (FC2_PAD_SNAPSHOT, (*FC2_PAD_SNAPSHOT[:2], FC2_PAD_REPRO_MANIFEST))
+            or frozen["image"]["sha256"] != CK_IMAGE or not frozen.get("registry_image_path")
+            or frozen["scratch_root"] != "/dev/shm/apertus-amd"
+            or frozen["entrypoint"] != "pretrain_gpt.py"
+            or frozen["prepare"] != [["make", "-C", "megatron/core/datasets"]]
+            or {"legacy_cache_inputs_sha256", "execution_environment"} & frozen.keys()
+            or digest(frozen["args"]) != FC2_QUIET_ARGS or digest(frozen["environment"]) != FC2_QUIET_ENV
+            or experiment_inputs.identity_digest(frozen) != FC2_QUIET_EXECUTION_PIN):
+        raise ValueError("unexpected quiet FC2 performance inputs")
+    return True
+
+
 def timing_screen_profile(frozen):
     """Pin the accepted one-update workload except for timing-only settings and length."""
     name = frozen.get("experiment")
+    if name == FC2_QUIET_PERF:
+        return fc2_quiet_performance_profile(frozen)
     if name not in (TIMING_SCREEN, TIMING_CACHE_SEED, TIMING_CACHE_WARM, *EAGER_PERFORMANCE_PROFILES,
                     *UPDATE2_DIAGNOSTICS, *WARM_LAYOUT_PROFILES):
         return False
@@ -5368,7 +5405,7 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
     eager = frozen["experiment"] in (*WARM_LAYOUT_PROFILES, *EAGER_TRAINING_PROFILES)
     manifest = (FC2_PAD_SNAPSHOT[2] if frozen["experiment"] in FC2_PAD_PROFILES
                 else UPDATE2_EAGER_SNAPSHOT[2] if eager else POST_COMBINE_MANIFEST)
-    if frozen["experiment"] == VPP2_FC2_PAD_REPRO:
+    if frozen["experiment"] in (VPP2_FC2_PAD_REPRO, FC2_QUIET_PERF):
         manifest = frozen["source_snapshot"]["manifest_sha256"]  # timing_screen_profile pinned this value.
     rank = int(os.environ["RANK"])
     execution_env = experiment_inputs.declared_execution_environment(frozen) | experiment_inputs.gemm_environment(
@@ -5377,6 +5414,7 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
     if (argv != frozen["args"] or entrypoint != frozen["entrypoint"]
             or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
             or (eager and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
+            or (frozen["experiment"] == FC2_QUIET_PERF and "TORCH_LOGS" in os.environ)
             or int(os.environ["WORLD_SIZE"]) != WORLD
             or sha256(Path("/apertus/source/manifest.json")) != manifest):
         raise ValueError("live and frozen timing screen inputs disagree")
@@ -5561,7 +5599,8 @@ def check_timing_screen(run):
     steps = int(option(frozen["args"], "--train-iters"))
     generation = frozen["cache"].get("generation")
     diagnostic = frozen["experiment"] in UPDATE2_DIAGNOSTICS
-    performance = frozen["experiment"] in EAGER_PERFORMANCE_PROFILES
+    quiet_fc2 = frozen["experiment"] == FC2_QUIET_PERF
+    performance = frozen["experiment"] in PERFORMANCE_PROFILES
     if performance:
         scope = "first unprofiled 60-update warm measurement; repeat required for qualification"
     elif frozen["experiment"] == UPDATE2_EAGER_SEED:
@@ -5611,7 +5650,7 @@ def check_timing_screen(run):
         handoffs = [ck_handoff(json.loads((output / f"ck-prewarm-node-{node}.json").read_text()), node)
                     for node in range(WORLD // 4)]
         verify_ck_handoffs(handoffs)
-        if frozen["experiment"] == VPP2_FC2_PAD_REPRO:
+        if quiet_fc2 or frozen["experiment"] == VPP2_FC2_PAD_REPRO:
             hosts = sorted(row["hostname"].split(".", 1)[0] for row in handoffs)
             if hosts != FC2_PAD_REPRO_HOSTS.split(","):
                 raise ValueError("777846 reproduction ran on a different host set")
@@ -5671,7 +5710,8 @@ def check_timing_screen(run):
                 row = json.loads((output / f"cache-hydration-rank-{rank}.json").read_text())
                 if (row.pop("rank") != rank or row["generation"] != generation
                         or ((performance or frozen["experiment"] in (UPDATE2_EAGER, *WARM_LAYOUT_PROFILES))
-                            and row["sha256"] != (FC2_PAD_PAYLOAD if frozen["experiment"] in FC2_PAD_PROFILES
+                            and row["sha256"] != (FC2_QUIET_PAYLOAD if quiet_fc2
+                                                  else FC2_PAD_PAYLOAD if frozen["experiment"] in FC2_PAD_PROFILES
                                                   else UPDATE2_EAGER_PAYLOAD))
                         or min(row["payload_bytes"], row["files"], row["triton_objects"]) <= 0):
                     raise ValueError(f"rank {rank} lacks verified warm cache hydration")

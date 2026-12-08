@@ -720,6 +720,13 @@ The cold log reported 907.12 s for update 1 and a 534.18 s mean through update 2
 The run published generation `46facc48be5c668ecc7c124a580e2e9810776c100b97304ab28d8e919b4a189e` under its adapter-4 key.
 This is not normal-routing throughput qualification, and warm reuse was not tested.
 
+The [quiet normal-routing measurement](chonk-vpp2-fc2pad-quiet-perf-m804dfd1abd3c-i910bfcf936d3/experiment.toml) uses the same padded source with the established AMD layout and 60 updates.
+It pins a verified import of `789668`'s cache payload in the quiet recipe's own namespace and uses the standard read-only warm-cache path.
+Job `789757` verified private hydration on all 64 ranks but failed before training when PyTorch in the CK prewarm worker encountered `TORCH_LOGS=""`.
+The corrected first repetition, job `789768`, left `TORCH_LOGS` unset and verified the pinned warm cache on all 64 ranks.
+The user cancelled it after update 26, having recorded the full 11–26 window: **1,670.85 tokens/s/GPU**, mean 156.89 s/update, median 156.86 s, and range 155.53–158.31 s.
+All 16 window samples were retained; updates 45–60 and a second repetition were not measured, and the 60-update validator did not run.
+
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.
 It is guarded against relaunch and cannot establish full Chonk fit.
