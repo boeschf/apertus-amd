@@ -5,6 +5,7 @@ from contextlib import contextmanager, nullcontext
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import signal
 import socket
@@ -295,23 +296,53 @@ def gpu_target(torch, gpu) -> str:
     return gpu.gcnArchName if torch.version.hip else f"sm_{gpu.major}{gpu.minor}"
 
 
-def inherited_environment(environ: dict, root: Path = Path("/")) -> tuple[dict, list[str]]:
-    """Drop inherited settings that name host paths absent from the container.
+INHERITED_CACHE_DIRS = frozenset({
+    "CUDA_CACHE_PATH", "HF_ASSETS_CACHE", "HF_DATASETS_CACHE", "HF_HOME",
+    "HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "TORCH_HOME",
+})
 
-    Batch jobs inherit the submitting shell, whose profile may point caches at host
-    filesystems the container does not mount (for example Ritom). A library creating such
-    a cache directory then writes into the container's overlay root instead, which can
-    block. Single absolute paths whose top-level directory is missing are removed so
-    libraries fall back to their defaults under the private XDG cache. HOME is kept.
-    """
-    kept, dropped = {}, []
-    for name, value in environ.items():
-        top = value[1:].split("/", 1)[0] if value.startswith("/") and ":" not in value else ""
-        if name != "HOME" and top and not (root / top).exists():
-            dropped.append(name)
-        else:
-            kept[name] = value
-    return kept, sorted(dropped)
+
+def inherited_environment(environ: dict, root: Path = Path("/"), *,
+                          mountinfo: Path = Path("/proc/self/mountinfo"),
+                          explicit=()) -> tuple[dict, list[str]]:
+    """Drop known inherited cache paths that would create directories on the container root."""
+    candidates = sorted(INHERITED_CACHE_DIRS.intersection(environ).difference(explicit))
+    if not candidates:
+        return dict(environ), []
+    try:
+        entries = mountinfo.read_text().splitlines()
+    except OSError:
+        return dict(environ), []  # No reliable mount view; do not guess.
+
+    root = root.resolve()
+    mounts = []
+    for entry in entries:
+        fields = entry.split()
+        if len(fields) < 6 or not fields[4].startswith("/") or fields[4] == "/":
+            continue
+        # Linux mountinfo escapes whitespace and backslashes in mountpoints.
+        mount = re.sub(r"\\(040|011|012|134)", lambda match: chr(int(match[1], 8)), fields[4])
+        mounts.append(root / mount.lstrip("/"))
+
+    kept, dropped = dict(environ), []
+    for name in candidates:
+        value = environ[name]
+        if not value.startswith("/"):
+            continue
+        # All managed variables are single directories, not PATH-like search lists.
+        path = root / value.lstrip("/")
+        try:
+            path = path.resolve()
+            if path.is_dir() or (
+                not path.exists() and any(path.is_relative_to(mount) for mount in mounts)
+                and next(parent for parent in path.parents if parent.exists()).is_dir()
+            ):
+                continue
+        except (OSError, RuntimeError):
+            continue  # An inaccessible or looping path is not evidence of a missing mount.
+        del kept[name]
+        dropped.append(name)
+    return kept, dropped
 
 
 def record_environment(output: Path, rank: int, node: int, env: dict, dropped: list[str] = ()) -> None:
@@ -594,7 +625,7 @@ def main() -> None:
     trace("python_settings_end")
     rank, world = int(os.environ["SLURM_PROCID"]), int(os.environ["SLURM_NTASKS"])
     local, node = int(os.environ["SLURM_LOCALID"]), int(os.environ["SLURM_NODEID"])
-    inherited, dropped = inherited_environment(dict(os.environ))
+    inherited, dropped = inherited_environment(os.environ, explicit=settings["environment"])
     env = dict(inherited, **settings["environment"])
     if settings["procedure"]["kind"] == "commands":
         verify_tooling(run, settings)

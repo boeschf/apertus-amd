@@ -97,10 +97,12 @@ NCCL_DEBUG = "INFO"
 NCCL_P2P_DISABLE = "0"
 NCCL_CROSS_NIC = "0"
 NCCL_PXN_DISABLE = "1"
+# The pinned Daint image's DeepEP shim uses UCCL EP, including its CXI transport.
 UCCL_EP_TRANSPORT = "cxi"
 UCCL_EP_CPU_TIMEOUT_SECS = "600"
 UCCL_SOCKET_IFNAME = "hsn"
 UCCL_CXI_THREADING = "safe"
+# Pinned Megatron runs this startup warmup on CUDA too, despite its name.
 BEVERIN_COMM_WARMUP = "1"
 BEVERIN_COMM_WARMUP_PARTS = "ar,p2p,a2a"
 NCCL_RUNTIME_CONNECT = "0"

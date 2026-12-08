@@ -7,9 +7,9 @@ Every rank runs the verified entrypoint with the signed FLA KDA backward module
 train-step wrapper that rejects skipped or nonfinite updates and records memory
 and the CUDA stack limit at each update boundary. Ranks 0, 16, 32 and 48 replace
 their process image with ``nsys profile`` (same PID and environment) and re-enter
-this script behind a guard; they capture steady combined-1F1B calls 33-40 and the
-optimizer step of updates 3 and 4 as one cudaProfilerApi range with NVTX labels,
-matching the AMD ROCprof windows.
+this script behind a guard. One continuous cudaProfilerApi range starts at
+update 3 call 33 and stops after the update 4 optimizer step. NVTX labels mark
+calls 33-40 and the optimizer step in each update for comparison with AMD.
 
 ``check`` requires four finite updates on every rank, Megatron's per-stream TE
 cuBLAS workspace, a released autotune stack reservation (updates 2-4 start with a
@@ -210,36 +210,62 @@ def run_train(output: Path, source: Path, entrypoint: str, argv: list[str]) -> N
 def check(run: Path) -> None:
     output = run / "output"
     problems = []
+    peaks = {}
+
+    def nonnegative_int(value):
+        return type(value) is int and value >= 0
+
     for rank in range(WORLD):
         path = output / f"complete-{rank}.json"
-        if not path.is_file():
+        try:
+            if not path.is_file():
+                raise FileNotFoundError(path)
+            record = json.loads(path.read_text())
+        except FileNotFoundError:
             problems.append(f"rank {rank}: no completion record")
             continue
-        record = json.loads(path.read_text())
-        if tuple(record["completed"]) != UPDATES:
-            problems.append(f"rank {rank}: updates {record['completed']}")
-        if not record["per_stream_workspace"]:
+        except (OSError, ValueError):
+            problems.append(f"rank {rank}: unreadable or malformed completion record")
+            continue
+        try:
+            if type(record["rank"]) is not int or record["rank"] != rank:
+                raise ValueError("wrong rank")
+            updates = record["updates"]
+            if record["completed"] != list(UPDATES) or [u["update"] for u in updates] != list(UPDATES):
+                raise ValueError("wrong updates")
+            stack = [u["begin"]["stack_limit"] for u in updates]
+            reserved = [u["end"]["peak_reserved"] for u in updates]
+            if not all(map(nonnegative_int, (*stack, *reserved))):
+                raise ValueError("invalid memory samples")
+        except (KeyError, TypeError, ValueError) as error:
+            problems.append(f"rank {rank}: invalid completion record ({error})")
+            continue
+        peaks[rank] = max(reserved)
+        if record.get("per_stream_workspace") is not True:
             problems.append(f"rank {rank}: shared TE cuBLAS workspace")
-        first = record["updates"][0]["begin"]["stack_limit"] if record["updates"] else 0
-        if any(u["begin"]["stack_limit"] > first for u in record["updates"][1:]):
+        if any(limit > stack[0] for limit in stack[1:]):
             problems.append(f"rank {rank}: autotune stack reservation not released after a step")
         if rank in PROFILE_RANKS:
             report = output / "nsys" / f"rank-{rank}.nsys-rep"
-            if [w["update"] for w in record["windows"]] != list(PROFILE_UPDATES):
+            windows = record.get("windows")
+            if not isinstance(windows, list) or len(windows) != len(PROFILE_UPDATES) or not all(
+                isinstance(window, dict) and window.get("update") == update
+                and nonnegative_int(window.get("calls"))
+                and window["calls"] >= PROFILE_START_CALL + PROFILE_CALLS - 1
+                and type(window.get("steps")) is int and window["steps"] == 1
+                for window, update in zip(windows, PROFILE_UPDATES)
+            ):
                 problems.append(f"rank {rank}: incomplete capture windows")
-            if not report.is_file() or report.stat().st_size == 0:
+            try:
+                report_present = report.is_file() and report.stat().st_size > 0
+            except OSError:
+                report_present = False
+            if not report_present:
                 problems.append(f"rank {rank}: missing Nsight report")
-    peaks = {}
-    for rank in range(WORLD):
-        path = output / f"complete-{rank}.json"
-        if path.is_file():
-            updates = json.loads(path.read_text())["updates"]
-            if updates:
-                peaks[rank] = max(u["end"]["peak_reserved"] for u in updates)
     write_json(output / "checks.json", {
         "status": "failed" if problems else "passed",
-        "scope": ("four finite updates, per-stream TE workspace, CUDA stack-limit reset and Nsight windows; "
-                  "not numerical equivalence or performance"),
+        "scope": ("four completed updates, per-stream TE workspace marker, stack-limit boundary samples "
+                  "and Nsight window receipts; not trace validation, numerical equivalence or performance"),
         "profiled_ranks": list(PROFILE_RANKS),
         "max_peak_reserved_bytes": max(peaks.values()) if peaks else None,
         "max_peak_reserved_rank": max(peaks, key=peaks.get) if peaks else None,
