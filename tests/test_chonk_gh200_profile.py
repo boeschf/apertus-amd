@@ -36,16 +36,29 @@ def completed_run(tmp_path, *, stack=1856, report=True):
     for rank in range(PROBE["WORLD"]):
         updates = [{"update": u, "begin": {"stack_limit": 1968 if u == 1 else stack},
                     "end": {"peak_reserved": 1000 + rank}} for u in PROBE["UPDATES"]]
-        record = {"completed": list(PROBE["UPDATES"]), "per_stream_workspace": True, "updates": updates,
-                  "windows": [{"update": u} for u in PROBE["PROFILE_UPDATES"]] if rank in PROBE["PROFILE_RANKS"] else []}
+        record = {"rank": rank, "completed": list(PROBE["UPDATES"]), "per_stream_workspace": True,
+                  "updates": updates, "windows": [
+                      {"update": u, "calls": 256, "steps": 1} for u in PROBE["PROFILE_UPDATES"]
+                  ] if rank in PROBE["PROFILE_RANKS"] else []}
         (output / f"complete-{rank}.json").write_text(json.dumps(record))
         if report and rank in PROBE["PROFILE_RANKS"]:
             (output / "nsys" / f"rank-{rank}.nsys-rep").write_bytes(b"report")
     return tmp_path
 
 
-def test_check_passes_for_a_complete_run(tmp_path):
-    PROBE["check"](completed_run(tmp_path))
+def test_check_reads_each_completion_once(tmp_path, monkeypatch):
+    run = completed_run(tmp_path)
+    complete = set((run / "output").glob("complete-*.json"))
+    read = Path.read_text
+
+    def read_once(path, *args, **kwargs):
+        if path.name.startswith("complete-"):
+            complete.remove(path)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "read_text", read_once)
+    PROBE["check"](run)
+    assert not complete
     checks = json.loads((tmp_path / "output/checks.json").read_text())
     assert checks["status"] == "passed" and checks["max_peak_reserved_rank"] == 63
 
@@ -56,6 +69,39 @@ def test_check_rejects_missing_reset_or_report(tmp_path, broken):
     with pytest.raises(ValueError, match="GH200 profile checks failed"):
         PROBE["check"](run)
     assert json.loads((run / "output/checks.json").read_text())["status"] == "failed"
+
+
+@pytest.mark.parametrize("broken, message", [
+    ("missing", "no completion record"),
+    ("syntax", "malformed completion record"),
+    ("rank", "wrong rank"),
+    ("updates", "wrong updates"),
+    ("peak", "invalid memory samples"),
+    ("window", "incomplete capture windows"),
+])
+def test_check_reports_bad_receipts(tmp_path, broken, message):
+    run = completed_run(tmp_path)
+    path = run / "output/complete-16.json"
+    if broken == "missing":
+        path.unlink()
+    elif broken == "syntax":
+        path.write_text("{")
+    else:
+        record = json.loads(path.read_text())
+        if broken == "rank":
+            record["rank"] = 17
+        elif broken == "updates":
+            record["updates"].pop()
+        elif broken == "peak":
+            record["updates"][0]["end"]["peak_reserved"] = "100"
+        else:
+            record["windows"][0]["calls"] = 39
+        path.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match=f"rank 16: .*{message}"):
+        PROBE["check"](run)
+    checks = json.loads((run / "output/checks.json").read_text())
+    assert checks["status"] == "failed"
+    assert checks["max_peak_reserved_rank"] == 63
 
 
 def test_profiled_rank_relaunches_itself_under_nsys(tmp_path, monkeypatch):
