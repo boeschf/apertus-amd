@@ -1,6 +1,8 @@
 # GEMM tuning in training: job 777546 workload (VPP2, overlapped P2P, RCCL 16 channels) with validator-set PyTorch
 # TunableOp and TE hipBLASLt tuning over 1000 candidates; both save per-rank choices; no ROCprof.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "4024bdd02cc3fb67229a657fbdf7b3e184e7a81e64af23f8bd6900130c3cea33"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -114,7 +116,24 @@ NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
 
+[execution_environment]
+NCCL_MAX_NCHANNELS = "16"
+NCCL_MAX_P2P_NCHANNELS = "16"
+NCCL_DEBUG_SUBSYS = "INIT,BOOTSTRAP,ENV,ALLOC"
+TORCH_FR_BUFFER_SIZE = "20000"
+TORCH_NCCL_TRACE_BUFFER_SIZE = "20000"
+TORCH_NCCL_ENABLE_TIMING = "1"
+TORCH_NCCL_DUMP_ON_TIMEOUT = "1"
+TORCH_NCCL_DEBUG_INFO_TEMP_FILE = "/apertus/output/stall/nccl-watchdog-rank-"
+
+[gemm_tuning]
+mode = "record"
+te_run_count = 3
+te_algo_count = 1000
+tunableop_duration_ms = 10
+
 [procedure]
+launch_blocked = "Historical active GEMM tuning and stall diagnostic; requires separately reviewed execution."
 kind = "cache_probe"
 gpu_identity_timeout = 600
 startup_trace = true

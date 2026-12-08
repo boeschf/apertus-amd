@@ -1,6 +1,8 @@
 # Memory owners: job 777304 workload (VPP4, overlapped P2P, lazy NCCL, stall capture, memory samples) plus
 # allocator snapshots, RCCL ALLOC log, host mapping breakdown and per-NUMA samples; behaviour unchanged.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "ab5295e7c8236736e6716fcc88e87144ec8c2723f5f80541a0bc1b4334a626a5"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -113,6 +115,14 @@ TORCH_LOGS = "recompiles,graph_breaks"
 NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
+
+[execution_environment]
+NCCL_DEBUG_SUBSYS = "INIT,BOOTSTRAP,ENV,ALLOC"
+TORCH_FR_BUFFER_SIZE = "20000"
+TORCH_NCCL_TRACE_BUFFER_SIZE = "20000"
+TORCH_NCCL_ENABLE_TIMING = "1"
+TORCH_NCCL_DUMP_ON_TIMEOUT = "1"
+TORCH_NCCL_DEBUG_INFO_TEMP_FILE = "/apertus/output/stall/nccl-watchdog-rank-"
 
 [procedure]
 kind = "cache_probe"

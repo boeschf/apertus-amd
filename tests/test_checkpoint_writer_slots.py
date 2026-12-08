@@ -17,15 +17,15 @@ ROOT = Path(__file__).resolve().parents[1]
 V = runpy.run_path(ROOT / "experiments/validation/checkpoint_writer_slots.py")
 
 
-def reviewed_plan(name="writer-slots-observers"):
+def reviewed_plan(site, name="writer-slots-observers"):
     return plan(ROOT / f"experiments/chonk-ckpt-{name}-i910bfcf936d3",
-                site=ROOT / "config-checkpoint.toml", submit=True, gpus_per_node=4, cpus_per_task=48,
+                site=site, submit=True, gpus_per_node=4, cpus_per_task=48,
                 cpu_bind="map_ldom:0,1,2,3", time="00:35:00", cache_mode="cold",
                 exclude="nid002450,nid002932,nid002966,nid002968", cache_image=True, reservation="cscs")
 
 
-def test_writer_slots_recipe_is_guarded_and_has_no_training_phase():
-    p = reviewed_plan()
+def test_writer_slots_recipe_is_guarded_and_has_no_training_phase(checkpoint_site):
+    p = reviewed_plan(checkpoint_site)
     assert p["phases"] == [dict(name="probe", output="/apertus/output", extra_args=[])]
     assert p["source"]["commit"] == V["COMMIT"] and p["image"]["sha256"] == V["IMAGE"]
     assert p["resources"]["nodes"] == 2 and p["resources"]["gpus_per_node"] == 4
@@ -33,8 +33,8 @@ def test_writer_slots_recipe_is_guarded_and_has_no_training_phase():
         run(p)
 
 
-def test_writer_slots_live_inputs_require_signed_manifest_and_private_path(tmp_path, monkeypatch):
-    p = reviewed_plan()
+def test_writer_slots_live_inputs_require_signed_manifest_and_private_path(tmp_path, monkeypatch, checkpoint_site):
+    p = reviewed_plan(checkpoint_site)
     manifest = tmp_path / "manifest.json"
     manifest.write_text(json.dumps(dict(selection=dict(commit=V["COMMIT"]),
                                         tree=V["TREE"], sha256=V["ARCHIVE"])))
@@ -53,9 +53,9 @@ def test_writer_slots_live_inputs_require_signed_manifest_and_private_path(tmp_p
         verify(p, manifest, V["ENTRYPOINT"], [], env)
 
 
-def test_local_results_recipe_binds_component_arg_to_its_signed_source(tmp_path, monkeypatch):
-    p = reviewed_plan("local-results")
-    baseline = reviewed_plan()
+def test_local_results_recipe_binds_component_arg_to_its_signed_source(tmp_path, monkeypatch, checkpoint_site):
+    p = reviewed_plan(checkpoint_site, "local-results")
+    baseline = reviewed_plan(checkpoint_site)
     assert p["args"] == [V["LOCAL_RESULTS_ARG"]]
     assert p["source"] == baseline["source"] | {"commit": V["LOCAL_RESULTS_COMMIT"]}
     for key in ("resources", "environment", "cache", "entrypoint", "image", "phases"):

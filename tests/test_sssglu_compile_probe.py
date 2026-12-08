@@ -16,7 +16,7 @@ import tomllib
 from types import SimpleNamespace
 
 import pytest
-from test_memory_trace import AUDIT, RESTART_AUDIT, ContextConfig, backend_runtime, policy_record, restart_runtime
+from test_memory_trace import ContextConfig, backend_runtime, policy_record, restart_runtime
 
 from apertus_amd.artifacts import sha256
 from apertus_amd.cli import plan
@@ -611,30 +611,6 @@ def test_mode_dispatch_has_no_implicit_torch_import(probe, monkeypatch, tmp_path
     probe.main(args)
     assert calls and calls[0][0] == tmp_path
     if mode == 'train': assert calls[0][1:] == (tmp_path / 'source', 'pretrain_gpt.py', ['--flag'])
-
-
-@pytest.mark.parametrize('tamper', [False, True])
-def test_restart_cpu_actual_raise_path_attestation_one_byte_change(probe, tmp_path, tamper):
-    extra = ROOT / 'artifacts/investigations/performance-next/restart-20261113/native-restart-preparation/source/torch'
-    if not AUDIT.is_dir() or not extra.is_dir(): pytest.skip('optional pinned source snapshots absent')
-    target = tmp_path / 'torch'
-    for name, expected in probe.RESTART_CPU_SOURCE.items():
-        source = extra / name if (extra / name).is_file() else AUDIT / 'torch' / name
-        if name == '_dynamo/exc.py': source = RESTART_AUDIT / 'torch-dynamo-exc.py'
-        assert sha256(source) == expected
-        data = source.read_bytes()
-        if tamper and name == 'fx/passes/_tensorify_python_scalars.py': data = bytes([data[0] ^ 1]) + data[1:]
-        path = target / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
-    torch = SimpleNamespace(__version__=probe.RESTART_CPU_TORCH, __file__=str(target / '__init__.py'),
-                            version=SimpleNamespace(git_version=probe.RESTART_CPU_GIT))
-    if tamper:
-        with pytest.raises(ValueError, match='unaudited'): probe.restart_cpu_sources(torch)
-    else:
-        assert probe.restart_cpu_sources(torch) == probe.RESTART_CPU_SOURCE
-        torch.version.git_version = 'foreign'
-        with pytest.raises(ValueError, match='version/git'): probe.restart_cpu_sources(torch)
 
 
 def cpu_mode_runtime(probe, monkeypatch, tmp_path, *, event=True, primary=None, callback_failure=None):

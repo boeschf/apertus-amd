@@ -1,6 +1,7 @@
 # Four-update VPP4 run with pipeline P2P overlap and lazy NCCL initialization.
 # Same workload as fit job 775746 without --eager-nccl-init and --no-overlap-p2p-communication; no ROCprof.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

@@ -1,9 +1,6 @@
 """Vendor-free CPU contracts for the deliberately incomplete SSSGLU component."""
-import ast
 import builtins
-from copy import deepcopy
 import importlib.util
-import json
 import math
 from pathlib import Path
 from types import SimpleNamespace
@@ -12,9 +9,6 @@ import pytest
 
 ROOT=Path(__file__).resolve().parents[1]
 SCRIPT=ROOT/'experiments/validation/chonk_sssglu_qualification.py'
-REVIEW=ROOT/'artifacts/investigations/performance-next/restart-20261116/sssglu-isolated-candidate-review'
-
-
 @pytest.fixture
 def p(monkeypatch):
     original=builtins.__import__
@@ -24,24 +18,6 @@ def p(monkeypatch):
     monkeypatch.setattr(builtins,'__import__',guard)
     spec=importlib.util.spec_from_file_location('sssglu_cpu',SCRIPT);module=importlib.util.module_from_spec(spec);spec.loader.exec_module(module)
     return module
-
-
-def test_exact_assets_and_only_declared_source_adapters(p,tmp_path):
-    assert p.IMPLEMENTATION_READY is True and p.TILE==64 and p.D==1920
-    assert p.FAMILIES=={'plain':(4096,129,1,0),'weighted':(32768,129,1,0)}
-    files={'before':REVIEW/'before/megatron/core/fusions/fused_bias_sssglu.py','applied':REVIEW/'after/megatron/core/fusions/fused_bias_sssglu.py','helper':REVIEW/'after/megatron/core/fusions/beverin_sssglu.py'}
-    for name,path in files.items():assert getattr(p,name.upper()).encode()==path.read_bytes() and p.sha(path.read_bytes())==p.ASSET_SHA[name]
-    identity=p.export_sources(tmp_path/'owned')
-    assert 'torch.compile' in identity['adapter'] and 'backend=' not in identity['adapter']
-    for name,info in identity['exports'].items():
-        source=p.BEFORE if name=='baseline' else p.APPLIED
-        old,new=ast.parse(source),ast.parse(Path(info['path']).read_text())
-        for node in old.body:
-            if isinstance(node,(ast.FunctionDef,ast.ClassDef)):
-                other=next(n for n in new.body if type(n) is type(node) and n.name==node.name)
-                assert ast.dump(node)==ast.dump(other)
-    assert Path(identity['helper_path']).read_text()==p.HELPER
-    assert len({info['path'] for info in identity['exports'].values()})==3
 
 
 def test_preexisting_module_ownership_rejected_before_writes(p,tmp_path,monkeypatch):

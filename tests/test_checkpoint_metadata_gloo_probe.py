@@ -35,8 +35,8 @@ def test_writer_probe_is_guarded_and_has_no_training_or_checkpoint_phase():
         run(p)
 
 
-def test_checkpoint_site_changes_only_scratch_root_and_fits_manager_socket():
-    standard, checkpoint = planned(), planned("config-checkpoint.toml")
+def test_checkpoint_site_changes_only_scratch_root_and_fits_manager_socket(checkpoint_site):
+    standard, checkpoint = planned(), planned(checkpoint_site)
     assert checkpoint == standard | {"scratch_root": "/dev/shm/apa"}
     # Use double-digit ranks and nodes so the path check also covers the full layout.
     suffix = "22404-766749-20261127T153445Z-496175db-15/probe/cache-63/tmp/pymp-12345678/listener-12345678"

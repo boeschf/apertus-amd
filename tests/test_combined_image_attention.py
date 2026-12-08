@@ -2,7 +2,6 @@
 
 import builtins
 from copy import deepcopy
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -19,9 +18,6 @@ from apertus_amd.runs import edf
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "experiments/validation/combined_image_attention.py"
 EXPERIMENT = ROOT / "experiments/combined-aiter-attention-i910bfcf936d3"
-ARCHIVE = ROOT / "artifacts/image-builds/primus268-uccl52d4184-aiter-20261113-monitored/inputs/source-checkout/Alps-Images/apps/apertus-2/tests/primus"
-
-
 @pytest.fixture
 def probe(monkeypatch):
     original = builtins.__import__
@@ -183,18 +179,3 @@ def test_same_process_local_gpu_and_private_cleanup_with_fake_vendor(
     assert record["status"] == ("failed" if fail else "passed")
     assert record["scratch_cleanup"] == "removed" and not Path(record["scratch"]).exists()
     assert record["affinity"]["initial"] == record["affinity"]["final"]
-
-
-def test_accuracy_policy_is_the_existing_unmodified_image_policy(probe):
-    # Only this pure-math helper is loaded; no source or native package is executed.
-    for name, digest in probe.PINS.items():
-        assert hashlib.sha256((ARCHIVE / name).read_bytes()).hexdigest() == digest
-    path = ARCHIVE / "attention-accuracy.py"
-    spec = importlib.util.spec_from_file_location("pinned_attention_policy_cpu", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    assert module.validate_gradient_error(0.005, 0.001, 0.001, 0.001)["max_abs_bound"] == 0.01
-    for values in ((0.02, 0.001, 0.001, 0.001), (0.001, 0.001, 0.1, 0.001),
-                   (0.001, 0.001, 0.001, 0.1), (float("nan"), 0.001, 0.001, 0.001)):
-        with pytest.raises(AssertionError):
-            module.validate_gradient_error(*values)

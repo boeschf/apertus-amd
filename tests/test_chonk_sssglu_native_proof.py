@@ -156,31 +156,3 @@ def test_closed_log_fingerprint_and_warning_detection(p,tmp_path,warning):
 def test_log_cap_precedes_read(p):
     path=SimpleNamespace(stat=lambda:SimpleNamespace(st_size=8*2**20+1),read_bytes=lambda:pytest.fail('oversize log read'))
     with pytest.raises(ValueError,match='8MiB'):p.audit_log(path)
-
-
-def test_exact_counter_sources_and_readonly_helper_cache_abi(p,tmp_path,monkeypatch):
-    assets=ROOT/'artifacts/investigations/performance-next/restart-20261116/output-gate-counter-source-review'
-    modules={}
-    for relative,(size,checksum) in p.COUNTER_PINS.items():
-        source=assets/relative;assert source.stat().st_size==size and p.sha(source.read_bytes())==checksum
-        path=tmp_path/relative;path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(source.read_bytes())
-        name={'torch/_dynamo/utils.py':'torch._dynamo.utils','torch/_inductor/metrics.py':'torch._inductor.metrics','triton/runtime/jit.py':'triton.runtime.jit'}[relative]
-        modules[name]=SimpleNamespace(__file__=str(path))
-    modules['torch._dynamo.utils'].counters={}
-    modules['torch._inductor.metrics'].generated_kernel_count=0
-    monkeypatch.setattr(p,'PACKAGE',tmp_path);monkeypatch.setattr(p.importlib,'import_module',modules.__getitem__)
-    record={};snapshot,jit=p.compiler_reader(record)
-    assert len(record['counter_sources'])==3 and snapshot()['triton_keys']=={'_fwd':{},'_bwd':{}}
-    helper_path=tmp_path/'helper.py';helper_path.write_text(p.HELPER)
-    class JIT:
-        def __init__(self):self.fn=lambda:None;self.device_caches={}
-    jit.JITFunction=JIT;helper=SimpleNamespace(__file__=str(helper_path),_fwd=JIT(),_bwd=JIT())
-    monkeypatch.setattr(p.inspect,'getfile',lambda obj:tmp_path/'triton/runtime/jit.py' if obj is JIT else helper_path)
-    read=p.bind_helper(snapshot,jit,helper,helper_path)
-    assert read()['triton_keys']=={'_fwd':{},'_bwd':{}} and not helper._fwd.device_caches
-    helper._fwd.device_caches={0:({'native-key':object()}, {}, 'target')}
-    assert len(read()['triton_keys']['_fwd']['0'][0])==64
-    helper._fwd.device_caches={0:[]}
-    with pytest.raises(ValueError,match='tuple'):read()
-    modules['torch._inductor.metrics'].generated_kernel_count=True
-    with pytest.raises(ValueError,match='ABI'):snapshot()

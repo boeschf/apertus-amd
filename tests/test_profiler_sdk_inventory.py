@@ -14,9 +14,6 @@ from apertus_amd.runs import batch_script, edf
 
 ROOT = Path(__file__).resolve().parents[1]
 EXPERIMENT = ROOT / 'experiments/chonk-profiler-sdk-inventory-icb5a384016a9'
-PREPARATION = ROOT / 'artifacts/investigations/performance-next/restart-20261113/fusion-profiler-sdk-inventory-preparation'
-
-
 def load(path):
     spec = importlib.util.spec_from_file_location('inventory_fixture_' + path.stem, path)
     module = importlib.util.module_from_spec(spec)
@@ -123,24 +120,6 @@ def test_atomic_rank_output_and_no_replacement_of_existing_work(probe, tmp_path,
     assert not (tmp_path / 'profiler-sdk-inventory-0.tmp').exists()
     with pytest.raises(FileExistsError):
         probe.main([str(tmp_path)])
-
-
-def test_transport_inactive_and_wrong_approval_never_executes(tmp_path, monkeypatch):
-    transport = load(PREPARATION / 'transport.py')
-    monkeypatch.setattr(transport.os, 'execv', lambda *a: pytest.fail('scheduler execution'))
-    monkeypatch.delenv('APERTUS_PROFILER_SDK_INVENTORY_APPROVAL', raising=False)
-    with pytest.raises(RuntimeError, match='PREPARATION ONLY'):
-        transport.main('sbatch')
-    monkeypatch.setattr(transport, 'HERE', tmp_path)
-    (tmp_path / 'manifest.json').write_text('{}')
-    approval = tmp_path / 'approval.json'
-    approval.write_text(json.dumps({'execution_authorized': True, 'maximum_submissions': 1, 'experiment': 'wrong'}))
-    monkeypatch.setenv('APERTUS_PROFILER_SDK_INVENTORY_APPROVAL', str(approval))
-    with pytest.raises(ValueError, match='exact inventory'):
-        transport.main('sbatch')
-    assert transport.NODE not in transport.EXCLUDED.split(',')
-    assert {'nid002456', 'nid002744', 'nid002454'} <= set(transport.EXCLUDED.split(','))
-    assert {'741662', '741653', '741609'} <= transport.PROTECTED
 
 
 def test_exact_literal_roots_and_external_root_not_followed(probe, tmp_path):

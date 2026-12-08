@@ -1,6 +1,8 @@
 # Stall capture: job 776022 workload (VPP4, overlapped P2P, lazy NCCL) with per-stream TE workspaces, 2 s rank and
-# node memory samples, NCCL flight recorder, and gdb/Python stacks when pipeline calls stop for 90 s; no ROCprof.
+# Node memory samples, NCCL flight recorder, and Python stacks when pipeline calls stop for 90 s; no ROCprof.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "764e5f05fb5dc9644bc79b541703a6e22ab2344156495feeebed2d2a057a35e1"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -113,6 +115,13 @@ TORCH_LOGS = "recompiles,graph_breaks"
 NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
+
+[execution_environment]
+TORCH_FR_BUFFER_SIZE = "20000"
+TORCH_NCCL_TRACE_BUFFER_SIZE = "20000"
+TORCH_NCCL_ENABLE_TIMING = "1"
+TORCH_NCCL_DUMP_ON_TIMEOUT = "1"
+TORCH_NCCL_DEBUG_INFO_TEMP_FILE = "/apertus/output/stall/nccl-watchdog-rank-"
 
 [procedure]
 kind = "cache_probe"

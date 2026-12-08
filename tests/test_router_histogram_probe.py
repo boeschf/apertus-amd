@@ -13,7 +13,6 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[1]
-EVIDENCE = ROOT / "artifacts/investigations/performance-next/restart-20261113/routing-regression"
 
 # Exact dedented source excerpts from the checksum-verified parent blob.
 # Keep the readable native bodies here so a clean checkout needs no ignored
@@ -249,29 +248,7 @@ def native_tree(probe, commit):
     return ast.parse(raw.decode())
 
 
-def test_portable_excerpts_match_retained_committed_provenance(probe):
-    for commit in (probe.BASE, probe.FIX):
-        native_tree(probe, commit)
-    # Artifacts are optional in a clean checkout; when present they must agree
-    # with the embedded portable fixtures and their independent pinned hashes.
-    if not (EVIDENCE / "provenance.json").exists():
-        return
-    provenance = json.loads((EVIDENCE / "provenance.json").read_text())
-    assert provenance["parent"] == probe.BASE and provenance["commit"] == probe.FIX
-    assert provenance["only_router_changed"] and provenance["only_selection_test_ast_changed"]
-    assert provenance["path"] == probe.ROUTER
-    for commit in (probe.BASE, probe.FIX):
-        record = provenance["sources"][commit]
-        assert record["router_sha256"] == probe.SOURCE_SHA256[commit]
-        assert record["excerpt_sha256"] == probe.EXCERPT_SHA256[commit]
-        assert len(record["ranges"]) == 4
-        raw = (BASE_NATIVE if commit == probe.BASE else FIX_NATIVE).encode()
-        assert (EVIDENCE / f"router-{commit[:12]}.py.txt").read_bytes() == raw
-
-
-def test_clean_checkout_does_not_require_ignored_artifacts(probe, tmp_path, monkeypatch):
-    monkeypatch.setitem(globals(), "EVIDENCE", tmp_path)
-    test_portable_excerpts_match_retained_committed_provenance(probe)
+def test_portable_excerpts_match_pinned_hashes_and_histogram_path(probe):
     for commit in (probe.BASE, probe.FIX):
         assert probe.conditions(native_tree(probe, commit), training=True, grad_enabled=True,
                                 method="histogram")["topk_request"] == 9

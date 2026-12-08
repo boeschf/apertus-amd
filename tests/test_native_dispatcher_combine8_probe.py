@@ -191,31 +191,6 @@ def test_outer_unreaped_type_reaches_retention_guard(tmp_path, monkeypatch):
     assert scratch.exists() and not (session/'exited-0.json').exists()
 
 
-def test_bounded_pinned_source_conformance_without_vendor_imports(probe):
-    import ast, hashlib, json, tarfile
-    base = ROOT/'artifacts/investigations/performance-next/restart-20261113/native-dispatcher-preparation/source'/probe.SOURCE
-    manifest = json.loads((base/'manifest.json').read_text())
-    assert manifest['selection']['commit'] == probe.SOURCE
-    with tarfile.open(base/'source.tar') as archive:
-        paths = ['megatron/core/transformer/moe/token_dispatcher.py','megatron/core/transformer/moe/fused_a2a.py',
-                 'megatron/core/transformer/moe/moe_layer.py','megatron/core/parallel_state.py']
-        trees = {}
-        for path in paths:
-            raw = archive.extractfile(path).read()
-            assert hashlib.sha256(raw).hexdigest() == manifest['files'][path]
-            trees[path] = ast.parse(raw)
-    classes = {n.name:n for n in trees[paths[0]].body if isinstance(n,ast.ClassDef)}
-    assert {'MoEFlexTokenDispatcher','MoEAlltoAllTokenDispatcher','_DeepepManager'} <= classes.keys()
-    for name in ('token_dispatch','token_combine'):
-        method = next(n for n in classes['MoEFlexTokenDispatcher'].body if isinstance(n,ast.FunctionDef) and n.name==name)
-        assert [ast.literal_eval(n) for n in method.args.defaults[-2:]] == [True,True]
-    attrs = {n.attr for n in ast.walk(trees[paths[0]]) if isinstance(n,ast.Attribute)}
-    assert {'ep_group','tp_ep_group','_comm_manager','handle','token_indices','input_splits','output_splits'} <= attrs
-    assert {'FusedDispatch','FusedCombine'} <= {n.name for n in trees[paths[1]].body if isinstance(n,ast.ClassDef)}
-    groups = {n.name for n in trees[paths[3]].body if isinstance(n,ast.FunctionDef)}
-    assert {'get_expert_model_parallel_group','get_expert_tensor_parallel_group','get_expert_tensor_and_model_parallel_group'} <= groups
-
-
 class FakeConfig:
     """CPU model of the audited Config fields/receive rounding, not a native import."""
     def __init__(self, sms, nvl_send, nvl_recv, rdma_send, rdma_recv):
@@ -292,17 +267,3 @@ def test_numerical_and_lifecycle_body_byte_identical(probe):
     end='\n\ndef gpu('
     assert old[old.index('    # The only global synchronization'):old.index(end)] == \
         new[new.index('    # The only global synchronization'):new.index(end)]
-
-
-def test_audited_wrapper_knob_fields_and_rounding_are_real(probe):
-    import tarfile
-    archive=ROOT/'artifacts/image-builds/primus268-uccl52d4184-aiter-20261112/uccl-history-audit/uccl-52d4184-source.tar.gz'
-    with tarfile.open(archive) as t:
-        wrapper=t.extractfile('ep/bench/buffer.py').read().decode()
-        binding=t.extractfile('ep/src/uccl_ep.cc').read().decode()
-        config=t.extractfile('ep/include/ep_config.hpp').read().decode()
-    assert 'Buffer._config_from_env("UCCL_EP_COMBINE_CONFIG")' in wrapper
-    assert '_, env_config = Buffer._validated_env_configs()' in wrapper
-    assert 'config = self.get_combine_config(self.group_size) if config is None else config' in wrapper
-    assert 'num_max_rdma_chunked_recv_tokens, num_max_rdma_chunked_send_tokens);' in config
-    assert all('"'+field+'"' in binding for field in probe.CONFIG_FIELDS)

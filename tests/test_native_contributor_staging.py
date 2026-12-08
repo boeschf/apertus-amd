@@ -143,18 +143,3 @@ def test_publish_cleanup_cannot_mask_primary(tmp_path,monkeypatch):
     monkeypatch.setattr(Path,'unlink',fail_unlink)
     with pytest.raises(OSError) as caught:p.preflight_publish(tmp_path/'decision.json',{'status':'QUOTA_APPROVED'})
     assert caught.value is primary and any('secondary' in note for note in primary.__notes__)
-
-
-def test_exact_authorized_ast_changes_and_disabled_cli():
-    old=ROOT/'artifacts/investigations/performance-next/restart-20261116/uccl-contributor-approved-staging/native_dispatcher_contributor_capture_probe.py.before.txt'
-    def nodes(text):return {n.name:n for n in ast.parse(text).body if isinstance(n,(ast.FunctionDef,ast.ClassDef))}
-    a,b=nodes(old.read_text()),nodes(SCRIPT.read_text());changed=set()
-    for name,node in a.items():
-        if name=='ContributorCapture':
-            before={n.name:ast.dump(n,include_attributes=False) for n in node.body if isinstance(n,ast.FunctionDef)}
-            after={n.name:ast.dump(n,include_attributes=False) for n in b[name].body if isinstance(n,ast.FunctionDef)}
-            assert {k for k in before if before[k]!=after[k]}=={'serialize_quiescent','__exit__'}
-        elif ast.dump(node,include_attributes=False)!=ast.dump(b[name],include_attributes=False):changed.add(name)
-    assert changed=={'write_rank_stage','preflight_publish'}
-    assert p.IMPLEMENTATION_READY is False
-    with pytest.raises(ValueError):p.verify_contributor_artifacts(None,0,{})

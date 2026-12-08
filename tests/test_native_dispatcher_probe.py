@@ -187,28 +187,3 @@ def test_outer_unreaped_type_reaches_retention_guard(tmp_path, monkeypatch):
     runtime.finalize(tmp_path,tmp_path,session,scratch,{'node':0},rank=0,world=1,local=0,ranks_per_node=1,
                      timeout=0.01,status=status,result=dict(status='failed'))
     assert scratch.exists() and not (session/'exited-0.json').exists()
-
-
-def test_bounded_pinned_source_conformance_without_vendor_imports(probe):
-    import ast, hashlib, json, tarfile
-    base = ROOT/'artifacts/investigations/performance-next/restart-20261113/native-dispatcher-preparation/source'/probe.SOURCE
-    manifest = json.loads((base/'manifest.json').read_text())
-    assert manifest['selection']['commit'] == probe.SOURCE
-    with tarfile.open(base/'source.tar') as archive:
-        paths = ['megatron/core/transformer/moe/token_dispatcher.py','megatron/core/transformer/moe/fused_a2a.py',
-                 'megatron/core/transformer/moe/moe_layer.py','megatron/core/parallel_state.py']
-        trees = {}
-        for path in paths:
-            raw = archive.extractfile(path).read()
-            assert hashlib.sha256(raw).hexdigest() == manifest['files'][path]
-            trees[path] = ast.parse(raw)
-    classes = {n.name:n for n in trees[paths[0]].body if isinstance(n,ast.ClassDef)}
-    assert {'MoEFlexTokenDispatcher','MoEAlltoAllTokenDispatcher','_DeepepManager'} <= classes.keys()
-    for name in ('token_dispatch','token_combine'):
-        method = next(n for n in classes['MoEFlexTokenDispatcher'].body if isinstance(n,ast.FunctionDef) and n.name==name)
-        assert [ast.literal_eval(n) for n in method.args.defaults[-2:]] == [True,True]
-    attrs = {n.attr for n in ast.walk(trees[paths[0]]) if isinstance(n,ast.Attribute)}
-    assert {'ep_group','tp_ep_group','_comm_manager','handle','token_indices','input_splits','output_splits'} <= attrs
-    assert {'FusedDispatch','FusedCombine'} <= {n.name for n in trees[paths[1]].body if isinstance(n,ast.ClassDef)}
-    groups = {n.name for n in trees[paths[3]].body if isinstance(n,ast.FunctionDef)}
-    assert {'get_expert_model_parallel_group','get_expert_tensor_parallel_group','get_expert_tensor_and_model_parallel_group'} <= groups

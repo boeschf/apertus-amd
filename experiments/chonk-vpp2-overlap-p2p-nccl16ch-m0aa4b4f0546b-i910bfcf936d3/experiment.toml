@@ -1,6 +1,8 @@
 # VPP2 overlap: job 775429 VPP2 layout with overlapped P2P and lazy NCCL, validator-set RCCL 16 ring/P2P
 # channels, memory samples and stall capture, 4 updates; no ROCprof.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "4eb3a85f38c4a71041019d519d44b61640d53df56f93addba1a75d6666fbaf46"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -113,6 +115,16 @@ TORCH_LOGS = "recompiles,graph_breaks"
 NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
+
+[execution_environment]
+NCCL_MAX_NCHANNELS = "16"
+NCCL_MAX_P2P_NCHANNELS = "16"
+NCCL_DEBUG_SUBSYS = "INIT,BOOTSTRAP,ENV,ALLOC"
+TORCH_FR_BUFFER_SIZE = "20000"
+TORCH_NCCL_TRACE_BUFFER_SIZE = "20000"
+TORCH_NCCL_ENABLE_TIMING = "1"
+TORCH_NCCL_DUMP_ON_TIMEOUT = "1"
+TORCH_NCCL_DEBUG_INFO_TEMP_FILE = "/apertus/output/stall/nccl-watchdog-rank-"
 
 [procedure]
 kind = "cache_probe"

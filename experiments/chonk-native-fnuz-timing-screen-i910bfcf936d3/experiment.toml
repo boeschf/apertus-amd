@@ -1,5 +1,6 @@
 # Full Swiss-AI checkpoint-free timing screen; cold start, not a warm throughput repeat.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

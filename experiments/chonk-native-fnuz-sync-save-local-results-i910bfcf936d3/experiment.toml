@@ -1,5 +1,6 @@
 # Full Swiss-AI synchronous save, one writer per node and in-process write receipts.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

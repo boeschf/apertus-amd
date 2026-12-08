@@ -1,6 +1,8 @@
 # Job 777846 (VPP2, batched P2P, loaded GEMM choices, RCCL 16 channels, --mem-bind local, fork 804dfd1 padded FC2)
 # with ROCprof on every PP3 rank plus one rank per other stage and per-call ranges, from the warm padded-source cache.
 nodes = 16
+mem_bind = "local"
+legacy_cache_inputs_sha256 = "2161e84583155d185499e6789c935f543972066d5d306aeef81cf90a53afa343"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -116,7 +118,18 @@ NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
 
+[execution_environment]
+NCCL_MAX_NCHANNELS = "16"
+NCCL_MAX_P2P_NCHANNELS = "16"
+NCCL_DEBUG_SUBSYS = "INIT,BOOTSTRAP,ENV,ALLOC"
+
+[gemm_tuning]
+mode = "load-only"
+tunableop = {path = "../inputs/gemm-tuning/777797/tunableop.csv", sha256 = "039ab16f0c22ed6162568d1cffbc74b43091f755839b3db9cb0b684fcfd2aa0a"}
+hipblaslt = {path = "../inputs/gemm-tuning/777797/hipblaslt.csv", sha256 = "4584f7ba09eff695a20ca113cbf194c5b43a1f30062eb113ecb1814b706fbb8b"}
+
 [procedure]
+launch_blocked = "FC2 padding pins an unsigned reference and a historical warm cache; requires separately reviewed execution."
 kind = "cache_probe"
 gpu_identity_timeout = 600
 startup_trace = true

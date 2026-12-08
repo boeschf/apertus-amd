@@ -1,6 +1,8 @@
 # Memory relief: job 777304 workload (VPP4, overlapped P2P, lazy NCCL, stall capture, memory samples) plus
 # validator-set NCCL_RUNTIME_CONNECT=1 and empty_cache after each update; no ROCprof.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "7b4f15794254c8b4e420a54923884459e567ed2f6aaccb024c71fb33f5177b4d"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -114,7 +116,16 @@ NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
 
+[execution_environment]
+NCCL_RUNTIME_CONNECT = "1"
+TORCH_FR_BUFFER_SIZE = "20000"
+TORCH_NCCL_TRACE_BUFFER_SIZE = "20000"
+TORCH_NCCL_ENABLE_TIMING = "1"
+TORCH_NCCL_DUMP_ON_TIMEOUT = "1"
+TORCH_NCCL_DEBUG_INFO_TEMP_FILE = "/apertus/output/stall/nccl-watchdog-rank-"
+
 [procedure]
+empty_cache_after_update = true
 kind = "cache_probe"
 gpu_identity_timeout = 600
 startup_trace = true

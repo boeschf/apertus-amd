@@ -1,5 +1,6 @@
 # Matched two-update trace moving layer 25 from PP0 to PP1 in the rebalanced layout.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

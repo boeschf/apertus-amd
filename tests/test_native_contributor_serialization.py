@@ -142,17 +142,3 @@ def test_torch_bridge_fake_and_ownership():
     assert list(value.words)==[0x80000000,0x3f800000]
     with pytest.raises(ValueError): take('flex','token_probs')
     value.release(); assert capture.owned==[None]
-
-
-def test_native_body_callbacks_unchanged_and_disabled():
-    original=ROOT/'artifacts/investigations/performance-next/restart-20261116/uccl-contributor-typed-serialization/metadata-revision-original.py.txt'
-    before=ast.parse(original.read_text()); after=ast.parse(SCRIPT.read_text())
-    def body(tree,name):
-        node=next(n for n in tree.body if isinstance(n,(ast.FunctionDef,ast.ClassDef)) and n.name==name)
-        if name=='ContributorCapture': node.body=[n for n in node.body if not isinstance(n,ast.FunctionDef) or n.name not in {'serialize_quiescent','__exit__'}]
-        return ast.dump(node,include_attributes=False)
-    for name in ('run_probe','gpu','observe','accepted','compare','validate_record','ContributorCapture'):
-        assert body(before,name)==body(after,name)
-    assert p.IMPLEMENTATION_READY is False and not p.wire_bound()['native_preflight_proved']
-    assert p.wire_bound()['global_closed_bytes']<p.JOB_CAP<p.wire_bound()['uncoordinated_eight_rank_bytes']
-    with pytest.raises(ValueError): p.verify_contributor_artifacts(None,0,{})

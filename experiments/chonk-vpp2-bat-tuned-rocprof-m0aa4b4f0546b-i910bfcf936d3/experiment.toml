@@ -1,6 +1,8 @@
 # Job 775429 (profiled VPP2, batched P2P, eager RCCL) with the GEMM choices tuned in job 777797, loaded by the
 # validator through PyTorch TunableOp and TE hipBLASLt algorithm files; no tuning in this run.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "bd1a1ac842badb98a6f000bf03f5b4122a28f0e6b223af4e7c5befb2b7946878"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -115,6 +117,11 @@ TORCH_LOGS = "recompiles,graph_breaks"
 NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
+
+[gemm_tuning]
+mode = "load-only"
+tunableop = {path = "../inputs/gemm-tuning/777797/tunableop.csv", sha256 = "039ab16f0c22ed6162568d1cffbc74b43091f755839b3db9cb0b684fcfd2aa0a"}
+hipblaslt = {path = "../inputs/gemm-tuning/777797/hipblaslt.csv", sha256 = "4584f7ba09eff695a20ca113cbf194c5b43a1f30062eb113ecb1814b706fbb8b"}
 
 [procedure]
 kind = "cache_probe"

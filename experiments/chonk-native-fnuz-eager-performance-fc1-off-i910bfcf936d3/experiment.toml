@@ -1,5 +1,6 @@
 # Replay-off arm of the warm 60-update measurement; keep both timing windows.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

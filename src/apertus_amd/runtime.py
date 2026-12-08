@@ -14,7 +14,7 @@ import sys
 import threading
 import time
 
-from . import cache, memory_telemetry
+from . import cache, experiment_inputs, memory_telemetry
 from .artifacts import sha256, write_json
 from .config import CACHE_PATHS, phases, require_launchable
 from .sources import extract
@@ -294,6 +294,24 @@ def choose_generation(root: Path, descriptor: dict, mode: str, *, generation: st
 def gpu_target(torch, gpu) -> str:
     """Return the GPU code target: the ROCm gfx architecture or CUDA ``sm_<major><minor>``."""
     return gpu.gcnArchName if torch.version.hip else f"sm_{gpu.major}{gpu.minor}"
+
+
+def compiler_cache_descriptor(settings: dict, target: str) -> dict:
+    """Use the published key only for exact historical inputs that opted into it."""
+    procedure = settings["procedure"]
+    descriptor = {"format": cache.SCHEMA, "adapter": 3, "image": settings["image"]["sha256"],
+                  "source": settings["source_snapshot"]["sha256"], "gpu": target,
+                  "environment": settings["environment"], "prepare": settings["prepare"]}
+    if procedure["kind"] == "probe":
+        descriptor["procedure"] = "probe"
+    if procedure["kind"] == "cache_probe":
+        descriptor.update(procedure="cache_probe", entrypoint=settings["entrypoint"],
+                          auxiliary_source=procedure.get("auxiliary_source"))
+    if "legacy_cache_inputs_sha256" in settings:
+        experiment_inputs.check_legacy_identity(settings)
+    elif settings.get("execution_environment") or settings.get("gemm_tuning"):
+        descriptor.update(adapter=4, execution_inputs=experiment_inputs.identity(settings))
+    return descriptor
 
 
 INHERITED_CACHE_DIRS = frozenset({
@@ -664,6 +682,14 @@ def main() -> None:
             raise ValueError("Slurm task count differs from planned layout")
         if settings["launch"]["job_id"] and owner["job_id"] != settings["launch"]["job_id"]:
             raise ValueError("allocation differs from selected job")
+        execution_env = experiment_inputs.execution_environment(settings, os.environ)
+        if "legacy_cache_inputs_sha256" in settings:
+            experiment_inputs.check_legacy_identity(settings)
+        # ROCr reads HSA_KERNARG_POOL_SIZE when HIP first initializes in this rank.
+        if "HSA_KERNARG_POOL_SIZE" in execution_env and "torch" in sys.modules:
+            raise ValueError("HSA_KERNARG_POOL_SIZE must be set before importing PyTorch")
+        os.environ.update(execution_env)
+        env.update(execution_env)
         trace("environment_write_begin")
         record_environment(output, rank, node, env, dropped)
         trace("environment_write_end")
@@ -675,7 +701,7 @@ def main() -> None:
                 trace("device_count_begin")
                 visible_gpus = torch.cuda.device_count()
                 trace("device_count_end", visible_gpus=visible_gpus)
-                env = dict(inherited, **settings["environment"], **rank_environment(os.environ, visible_gpus))
+                env.update(rank_environment(os.environ, visible_gpus))
                 trace("device_select_begin", local_rank=local)
                 torch.cuda.set_device(local)
                 trace("device_select_end")
@@ -697,14 +723,7 @@ def main() -> None:
         trace("affinity_final_write_begin")
         write_json(output / f"affinity-{rank}.json", affinity)
         trace("affinity_final_write_end")
-        descriptor = {"format": cache.SCHEMA, "adapter": 3, "image": settings["image"]["sha256"],
-                      "source": settings["source_snapshot"]["sha256"], "gpu": target,
-                      "environment": settings["environment"], "prepare": settings["prepare"]}
-        if probe:
-            descriptor["procedure"] = "probe"
-        if cache_probe:
-            descriptor.update(procedure="cache_probe", entrypoint=settings["entrypoint"],
-                              auxiliary_source=procedure.get("auxiliary_source"))
+        descriptor = compiler_cache_descriptor(settings, target)
         identity_timeout = settings["procedure"].get("gpu_identity_timeout", timeout)
         identities = exchange(session, "identity", rank, world, {"key": cache.identity(descriptor)}, identity_timeout,
                               **({"trace": trace} if startup_trace else {}))
@@ -786,6 +805,13 @@ def main() -> None:
             else:
                 payload.mkdir()
             phase_env = dict(env, PYTHONPATH=f"{source}:/apertus/tooling")
+            gemm_env = experiment_inputs.prepare_gemm(settings, run, directory, rank, local)
+            phase_env.update(gemm_env)
+            if "execution_environment" in settings or gemm_env:
+                write_json(directory / f"execution-inputs-rank-{rank}.json", {
+                    "rank": rank, "environment": {k: phase_env[k] for k in execution_env | gemm_env},
+                    "inputs": experiment_inputs.identity(settings),
+                })
             for variable, relative in CACHE_PATHS.items():
                 (payload / relative).mkdir(exist_ok=True)
                 phase_env[variable] = str(payload / relative)

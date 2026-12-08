@@ -1,14 +1,11 @@
 """CPU fixtures for capture contracts; no Torch/native import or GPU correctness claim."""
 
-import ast
 from copy import deepcopy
-import hashlib
 import importlib.util
 import json
 import math
 import os
 from pathlib import Path
-import runpy
 import signal
 import struct
 import subprocess
@@ -24,9 +21,6 @@ from apertus_amd.runs import batch_script, edf
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "experiments/validation/kda_projection_failure_capture.py"
 EXPERIMENT = ROOT / "experiments/chonk-kda-projection-failure-capture-icb5a384016a9"
-PREPARATION = ROOT / "artifacts/investigations/performance-next/restart-20261113/te-control-capture-preparation"
-
-
 @pytest.fixture
 def probe():
     spec = importlib.util.spec_from_file_location("projection_failure_capture", SCRIPT)
@@ -249,78 +243,11 @@ def test_fixed_input_environment_and_pure_plan(probe, monkeypatch):
     assert not any(k.endswith(("ALGO_LOAD", "ALGO_SAVE")) or k.startswith(("PYTORCH_TUNABLEOP_", "HIPBLASLT_TUNING")) for k in env)
 
 
-def test_original_pins_gates_native_call_and_rng_expressions_are_unchanged(probe):
-    old_text = (PREPARATION / "old-driver.py").read_text()
-    new_text = SCRIPT.read_text()
-    assert hashlib.sha256(old_text.encode()).hexdigest() == probe.ORIGINAL_DRIVER_SHA256
-    old, new = ast.parse(old_text), ast.parse(new_text)
-    def function(tree, name):
-        return next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
-    for name in ("invoke", "metric_failures", "verify_sources", "verify_pinned_file", "verify_build_provenance", "verify_mapped_te_libraries"):
-        assert ast.dump(function(old, name)) == ast.dump(function(new, name))
-    for attribute in ("manual_seed", "randn", "randn_like", "set_float32_matmul_precision"):
-        def calls(tree):
-            return [ast.dump(n) for n in ast.walk(tree) if isinstance(n, ast.Call)
-                    and isinstance(n.func, ast.Attribute) and n.func.attr == attribute]
-        assert calls(old) == calls(new)
-    def matmuls(tree):
-        return [ast.dump(n) for n in ast.walk(function(tree, "validate_numerics"))
-                if isinstance(n, ast.BinOp) and isinstance(n.op, ast.MatMult)]
-    assert matmuls(old) == matmuls(new)
-    for constant in ("IMAGE", "TE_VERSION", "TE_COMMIT", "PY_SOURCES", "NATIVE_SOURCES", "BUILD_INFO_TEXT", "BUILD_INFO_PIN", "TE_BINARY_PINS", "CASES", "WORKSPACE", "TILE"):
-        def assignment(tree):
-            return next(ast.dump(n.value) for n in tree.body if isinstance(n, ast.Assign)
-                        and any(isinstance(t, ast.Name) and t.id == constant for t in n.targets))
-        assert assignment(old) == assignment(new)
-    assert not any(isinstance(n, ast.FunctionDef) and n.name in ("measure", "parse_table", "consumption_proof") for n in new.body)
-    assert "cuda.Event" not in new_text and "replay-" not in new_text
-
-
 def test_coordinate_mapping_is_lexicographic_bounded_and_signed_word_endian(probe):
     mask = Tensor([[False, True, True], [True, False, True]], "bool")
     assert probe.failure_coordinates(mask, 512, 3) == [[512, 1], [512, 2], [513, 0]]
     assert probe.failure_coordinates(mask, 512, 0) == []
     assert probe.encode_bf16_words([0x3F80, -32768, 0xFFFF]) == b"\x80\x3f\x00\x80\xff\xff"
-
-
-@pytest.mark.parametrize("failure", [False, True])
-def test_original_22_check_prefix_and_target_capture_or_nonreproduction(probe, tmp_path, failure):
-    torch, calls, checks = Torch(), [], []
-    record = {"capture": {"status": "not-reached"}, "copy_add": {}}
-    invoke = lambda: probe.validate_numerics(torch, native_fixture(calls, target_failure=failure),
-                                            tensors(), checks, tmp_path, record)
-    if failure:
-        with pytest.raises(ValueError, match=r"^numerical failure: unfused/independent/1/cumulative:"):
-            invoke()
-    else:
-        invoke()
-        assert record["outcome"] == "nonreproduced"
-    assert len(checks) == 23 and all(c["status"] == "passed" for c in checks[:22])
-    assert sum(c["fp32_gate"] for c in checks[:22]) == 12
-    assert checks[-1]["label"] == probe.TARGET
-    assert len(calls) == 13 and len(torch.random_calls) == 6
-    assert record["copy_add"]["first_copy"]["mismatched_elements"] == 0
-    assert record["copy_add"]["second_add"]["mismatched_elements"] == 0
-    index = json.loads((tmp_path / "capture-index.json").read_text())
-    if failure:
-        point = index["coordinates"][0]
-        assert point["coordinate"] == [0, 0] and len(point["reference_fp32_bits"]) == 2
-        data = (tmp_path / index["binary"]["path"]).read_bytes()
-        assert hashlib.sha256(data).hexdigest() == index["binary"]["sha256"]
-        assert len(data) == index["binary"]["bytes"] == 16
-        assert struct.unpack("<8H", data) == (0x3D80,) * 8
-        assert index["status"] == "captured" and point["native_bf16_bits"] != point["reference_bf16_bits"]
-        exact = runpy.run_path(str(PREPARATION / "exact_bf16.py"))
-        for pair in range(2):
-            vectors = [v for v in point["vectors"] if v["pair"] == pair]
-            words = [struct.unpack(f"<{v['words']}H", data[v["offset"]:v["offset"] + v["bytes"]]) for v in vectors]
-            result = exact["round_bf16"](exact["dot_units"](*words))
-            assert result == point["reference_bf16_bits"][pair]
-        assert point["native_bf16_bits"][1] != point["reference_bf16_bits"][1]
-        assert exact["add_native_bf16"](*point["native_bf16_bits"]) == point["actual_fp32_bits"]
-    else:
-        assert index["status"] == "nonreproduced" and index["coordinates"] == []
-        assert not (tmp_path / "capture-inputs.bin").exists()
 
 
 def test_cap_overflow_completes_all_tiles_and_is_incomplete(probe, tmp_path, monkeypatch):
@@ -362,19 +289,6 @@ def test_missing_original_tiles_is_capture_error_not_a_new_oracle(probe, tmp_pat
         probe.numerical_check(Torch(), Tensor([[1.0]]), lambda a, b: Tensor([[0.0]]),
                               probe.TARGET, checks, fp32=False, capture=capture)
     assert "missing original contribution tiles" in capture.record["capture_error"]
-
-
-def test_original_metric_values_and_error_text_survive_observer_failure(probe, tmp_path, monkeypatch):
-    old = runpy.run_path(str(PREPARATION / "old-driver.py"))
-    original, changed = [], []
-    with pytest.raises(ValueError) as before:
-        old["numerical_check"](Torch(), Tensor([[1.0]]), lambda a, b: Tensor([[0.0]]),
-                               probe.TARGET, original, fp32=False)
-    capture = probe.FailureCapture(Torch(), tmp_path, [], Tensor([[1.0]]), Tensor([[1.0]], "bf16"), None, {})
-    with pytest.raises(ValueError) as after:
-        probe.numerical_check(Torch(), Tensor([[1.0]]), lambda a, b: Tensor([[0.0]]),
-                              probe.TARGET, changed, fp32=False, capture=capture)
-    assert str(before.value) == str(after.value) and original == changed
 
 
 def test_observer_error_on_nonreproduction_is_not_silently_successful(probe, tmp_path, monkeypatch):

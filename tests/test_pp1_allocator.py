@@ -214,7 +214,7 @@ def test_lifetime_keeps_state_history_through_fill_and_records_actions_before_dr
 
 def test_matched_recipe_and_guard():
     cfg = dict(site=ROOT / "config.toml", submit=True, gpus_per_node=4, cpus_per_task=48,
-               cpu_bind="map_ldom:0,1,2,3", time="01:00:00", cache_mode="cold",
+               cpu_bind="map_ldom:0,1,2,3", mem_bind="slurm-default", time="01:00:00", cache_mode="cold",
                exclude="nid002450", cache_image=True, reservation="cscs")
     a, b = (plan(ROOT / "experiments" / f"chonk-native-fnuz-{x}-i910bfcf936d3", **cfg)
             for x in ("kda-release", "pp1-allocator"))

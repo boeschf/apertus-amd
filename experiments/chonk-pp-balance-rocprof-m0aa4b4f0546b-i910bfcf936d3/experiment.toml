@@ -1,6 +1,7 @@
 # Warm layout test of random-router profile 775011: two warm-up and two profiled updates.
 # Only the pipeline layout differs from that run; use allocation-selected hosts.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

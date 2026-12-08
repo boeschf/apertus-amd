@@ -1,6 +1,8 @@
 # Job 777822 (VPP2, batched P2P, loaded GEMM choices, validator RCCL 16 channels, --mem-bind local) on fork commit
 # 804dfd1: resident FNUZ FC2 dgrad/wgrad write a zero-padded 2048-wide output. New archive, so a cold compiler cache.
 nodes = 16
+mem_bind = "local"
+legacy_cache_inputs_sha256 = "8803ec29ef6da5667d110aca6e4387fd21c1f4a7b1d65cbcb1dd1f2cc788bddc"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -116,7 +118,23 @@ NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
 
+[execution_environment]
+NCCL_MAX_NCHANNELS = "16"
+NCCL_MAX_P2P_NCHANNELS = "16"
+NCCL_DEBUG_SUBSYS = "INIT,BOOTSTRAP,ENV,ALLOC"
+TORCH_FR_BUFFER_SIZE = "20000"
+TORCH_NCCL_TRACE_BUFFER_SIZE = "20000"
+TORCH_NCCL_ENABLE_TIMING = "1"
+TORCH_NCCL_DUMP_ON_TIMEOUT = "1"
+TORCH_NCCL_DEBUG_INFO_TEMP_FILE = "/apertus/output/stall/nccl-watchdog-rank-"
+
+[gemm_tuning]
+mode = "load-only"
+tunableop = {path = "../inputs/gemm-tuning/777797/tunableop.csv", sha256 = "039ab16f0c22ed6162568d1cffbc74b43091f755839b3db9cb0b684fcfd2aa0a"}
+hipblaslt = {path = "../inputs/gemm-tuning/777797/hipblaslt.csv", sha256 = "4584f7ba09eff695a20ca113cbf194c5b43a1f30062eb113ecb1814b706fbb8b"}
+
 [procedure]
+launch_blocked = "FC2 padding pins an unsigned reference and this cold run can publish a cache; requires separately reviewed execution."
 kind = "cache_probe"
 gpu_identity_timeout = 600
 startup_trace = true

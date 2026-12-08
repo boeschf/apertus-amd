@@ -1,5 +1,6 @@
 # Matched 765130 workload with allocator metadata on two stage-1 ranks.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

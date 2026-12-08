@@ -11,7 +11,7 @@ import subprocess
 import sys
 import uuid
 
-from . import sources
+from . import experiment_inputs, sources
 from .artifacts import cache_image, image_manifest, sha256, write_json
 from .config import require_launchable
 
@@ -34,7 +34,7 @@ def step_command(value: dict, directory: Path, *, cpus=None, job_id=None) -> lis
                f"--nodes={resource['nodes']}", f"--ntasks={resource['nodes'] * resource['gpus_per_node']}",
                f"--ntasks-per-node={resource['gpus_per_node']}", "--gpus-per-task=1", "--gpu-bind=none",
                f"--cpus-per-task={cpus}", f"--cpu-bind={resource['cpu_bind']}",
-               # Memory binding is opt-in: without it the kernel default (local first, then any node) applies.
+               # slurm-default resolves to no flag; none explicitly disables Slurm memory binding.
                *([f"--mem-bind={resource['mem_bind']}"] if resource.get("mem_bind") else []),
                f"--mem={resource['memory_gb']}G", f"--time={resource['time']}",
                f"--environment={directory / 'container.toml'}",
@@ -65,6 +65,8 @@ def edf(value: dict, directory: Path) -> str:
         values["mounts"].append(f"{directory}/validation.py:/apertus/validation.py:ro")
     if "auxiliary_source" in value["procedure"]:
         values["mounts"].append(f"{directory}/auxiliary.py:/apertus/auxiliary.py:ro")
+    if value.get("gemm_tuning", {}).get("mode") == "load-only":
+        values["mounts"].append(f"{directory}/gemm-inputs:/apertus/gemm-inputs:ro")
     # GL display discovery can block in XOpenDisplay during OFI topology loading.
     env = {**value["environment"], "HWLOC_COMPONENTS": "-gl", "PYTHONPATH": "/apertus/tooling",
            "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
@@ -208,6 +210,7 @@ def run(value: dict, checkout: Path | None = None) -> Path:
         if "auxiliary_source" in value["procedure"]:
             sources.freeze_auxiliary_file(value["procedure"]["auxiliary_source"], root / "sources",
                                           directory / "auxiliary.py")
+        experiment_inputs.freeze(value, directory)
         package = Path(__file__).resolve().parent
         shutil.copytree(package, directory / "tooling/apertus_amd", ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
         if value["validation"]:
@@ -223,6 +226,8 @@ def run(value: dict, checkout: Path | None = None) -> Path:
             for key in ("args", "entrypoint", "procedure", "environment", "image"):
                 if previous[key] != value[key]:
                     raise ValueError(f"comparison input differs: {key}")
+            if experiment_inputs.identity(previous) != experiment_inputs.identity(value):
+                raise ValueError("comparison execution inputs differ")
             if previous["validation"]["sha256"] != value["validation"]["sha256"]:
                 raise ValueError("comparison validation script differs")
             if previous["source_snapshot"]["sha256"] != value["source_snapshot"]["sha256"]:

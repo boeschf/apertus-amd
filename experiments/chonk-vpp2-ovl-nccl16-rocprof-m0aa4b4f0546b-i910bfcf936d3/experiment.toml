@@ -1,6 +1,8 @@
 # Profiled match of job 775429 (VPP2 10/10/11/11 layout): overlapped P2P and lazy NCCL instead of batched P2P,
 # with the validator's RCCL 16 ring/P2P channel cap; same ROCprof windows and ranks.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "b8cad117e3ae7bbd1608c4ffd7b700ebc87e31a7bb83fca125b89ab1b102d67b"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -113,6 +115,11 @@ TORCH_LOGS = "recompiles,graph_breaks"
 NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
+
+[execution_environment]
+NCCL_MAX_NCHANNELS = "16"
+NCCL_MAX_P2P_NCHANNELS = "16"
+NCCL_DEBUG_SUBSYS = "INIT,BOOTSTRAP,ENV,ALLOC"
 
 [procedure]
 kind = "cache_probe"

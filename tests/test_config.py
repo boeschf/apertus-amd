@@ -20,10 +20,29 @@ def test_plan_uses_full_node_defaults_without_subprocesses(monkeypatch):
     assert result["resources"]["gpus_per_node"] == 4
     assert result["resources"]["cpus_per_node"] == 192
     assert result["resources"]["memory_gb"] == 0
+    assert result["resources"]["mem_bind"] == "local" and "--mem-bind=local" in result["step"]
     assert result["cache"]["mode"] == "auto"
     assert result["step"][0] == "srun" and "torchrun" not in str(result)
     assert result["environment"]["NVTE_FLASH_ATTN"] == "1"
     assert result["phases"][1]["extra_args"][-2:] == ["--exit-interval", "2"]
+
+
+def test_memory_binding_precedence_and_explicit_opt_out(tmp_path):
+    recipe = tmp_path / "binding" / "experiment.toml"
+    recipe.parent.mkdir()
+    recipe.write_text('mem_bind = "slurm-default"\n' + (EXPERIMENT / "experiment.toml").read_text())
+    (tmp_path / "validation").symlink_to(ROOT / "experiments/validation", target_is_directory=True)
+    kwargs = {"site": ROOT / "config.toml", "job_id": "123"}
+    historical = plan(recipe, **kwargs)
+    assert "mem_bind" not in historical["resources"]
+    assert not any(a.startswith("--mem-bind") for a in historical["step"])
+    for value in ("none", "local", "verbose,map_mem:0,1,2,3"):
+        resolved = plan(recipe, mem_bind=value, **kwargs)
+        assert resolved["resources"]["mem_bind"] == value and f"--mem-bind={value}" in resolved["step"]
+    without_flag = plan(EXPERIMENT, mem_bind="slurm-default", **kwargs)
+    assert "mem_bind" not in without_flag["resources"]
+    with pytest.raises(ValueError, match=r"got 'typo'"):
+        plan(recipe, mem_bind="typo", **kwargs)
 
 
 def test_image_cache_plan_changes_only_image_paths(tmp_path, monkeypatch):

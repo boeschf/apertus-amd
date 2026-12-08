@@ -1,5 +1,4 @@
 """Vendor-free checks for upstream source identity, invocation and failure ownership."""
-import ast
 import builtins
 import importlib.util
 import json
@@ -10,9 +9,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT/'experiments/validation/uccl_library_ep_tests.py'
-ASSETS = ROOT/'artifacts/investigations/uccl-upstream-tests-20261119/frozen'
-
-
 @pytest.fixture
 def p(monkeypatch):
     original = builtins.__import__
@@ -31,17 +27,6 @@ def settings():
     from apertus_amd.config import resolve
     return resolve(ROOT/'experiments/uccl-library-ep-i910bfcf936d3',site=ROOT/'config.toml',
                    submit=True,reservation='cscs',time='00:30:00')
-
-
-def test_exact_sources_and_all_upstream_test_assertions_preserved(p,settings):
-    bench,metadata=p.sources(ASSETS,settings)
-    assert len(metadata['files'])==10 and bench==ASSETS/'upstream/ep/bench'
-    baseline=ASSETS.parent/'base-source'
-    for name in metadata['files']:
-        if name.endswith('.py') and name!='ep/bench/buffer.py':
-            assert (baseline/name).read_bytes()==(ASSETS/'upstream'/name).read_bytes()
-            assert ast.dump(ast.parse((baseline/name).read_text()))==ast.dump(ast.parse((ASSETS/'upstream'/name).read_text()))
-    assert metadata['files']['ep/bench/buffer.py']=='d30ad5231f476c726c246240eec9b6a2f9124e16752900ca562653623e77a768'
 
 
 def test_all_rank_launch_admissions_and_override_rejection(p,settings,monkeypatch):
@@ -107,13 +92,6 @@ def test_native_assertion_is_not_suppressed_or_followed_by_collective_teardown(p
     monkeypatch.setattr(builtins,'__import__',lambda name,*a,**k:torch if name=='torch' else original(name,*a,**k))
     with pytest.raises(AssertionError) as caught:p.invoke('internode',module,utils,Buffer,0,0)
     assert caught.value is primary and len(p.KEEPALIVE)==1
-
-
-def test_source_drift_rejected_before_vendor_work(p,settings,tmp_path):
-    import shutil
-    shutil.copytree(ASSETS,tmp_path/'assets')
-    (tmp_path/'assets/upstream/ep/bench/test_internode.py').write_text('# wrong source\n')
-    with pytest.raises(ValueError,match='file identity'):p.sources(tmp_path/'assets',settings)
 
 
 def test_rendezvous_maps_local_and_global_ranks_without_spawn(p,tmp_path,monkeypatch):

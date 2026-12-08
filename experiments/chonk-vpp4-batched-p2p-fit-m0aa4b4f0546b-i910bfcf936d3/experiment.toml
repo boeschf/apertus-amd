@@ -1,6 +1,7 @@
 # Four-update VPP4 memory-fit check against batched-P2P job 775429.
 # Keep 10/10/11/11 physical-stage totals and do not start ROCprof.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

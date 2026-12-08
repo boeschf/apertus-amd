@@ -1,5 +1,6 @@
 # Two cold full-geometry updates with eager NCCL; no shared cache or publication.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

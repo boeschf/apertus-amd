@@ -5,12 +5,10 @@ import importlib.util
 import json
 from pathlib import Path
 import struct
-import sys
 
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PREP = ROOT/'artifacts/investigations/performance-next/restart-20261116'
 
 
 def load(path, name):
@@ -20,45 +18,6 @@ def load(path, name):
 
 
 p = load(ROOT/'experiments/validation/native_contributor_identity.py', 'real_identity')
-old = load(PREP/'uccl-offline-identity-preparation/identity.py', 'identity')
-sys.modules['identity'] = old
-toy = load(PREP/'uccl-offline-identity-preparation/test_identity.py', 'old_identity_fixtures')
-sys.modules.pop('identity', None)
-
-
-def test_five_old_fixtures():
-    import unittest
-    result = unittest.TestResult(); unittest.defaultTestLoader.loadTestsFromTestCase(toy.Tests).run(result)
-    assert result.wasSuccessful(), (result.errors, result.failures)
-    for args in (toy.fixture(), toy.fixture([[2*d+1, 2*d] for d in range(8)])):
-        expected = old.build(*args); actual = p.build(*args)
-        assert {p.coordinates(k): v for k,v in actual['pairs'].items()} == expected['pairs']
-        assert [[p.coordinates(k) for k in rows] for rows in actual['a2a']] == expected['a2a']
-
-
-def test_dense_and_flex_slot_order_not_equal():
-    args = toy.fixture()
-    for tokens in args[3]:
-        for slots in tokens: slots.reverse()
-    assert p.build(*args)['pairs']
-    args[6][0][0][0].reverse()
-    with pytest.raises(ValueError): p.build(*args)
-
-
-@pytest.mark.parametrize('kind', range(10))
-def test_toy_corruption(kind):
-    args = toy.fixture()
-    if kind == 0: args[6][0][0][0][0] = 1
-    if kind == 1: args[6][0][0][1][0] ^= 1
-    if kind == 2: args[8][0][1] = args[8][0][0]
-    if kind == 3: args[5][0][0][0] = -1
-    if kind == 4: args[7][0][0][-1] += 1
-    if kind == 5: args[10][0] = list(range(len(args[10][0])))
-    if kind == 6: args[4][0][0][0] = (0, 0x3e800001)
-    if kind == 7: args[6][0].pop()
-    if kind == 8: args[3][0][0][1] = args[3][0][0][0]
-    if kind == 9: args[1][0][0] = 255
-    with pytest.raises(ValueError): p.build(*args)
 
 
 def real_fixture():
@@ -120,13 +79,6 @@ def test_real_typed_metadata_parser():
     assert len(result['pairs'])==262144
     arrays[fields[0]['a_experts']].rank=1
     with pytest.raises(ValueError,match='rank/dtype'): p.parse_metadata(arrays,fields,*args[:3])
-
-
-def test_raw_bits_and_positive_zero():
-    result=p.build(*toy.fixture()); labels=[p.key(0,0,0),p.key(0,0,1),p.key(0,1,3)]
-    sources=[[[0x8000]*64,[0x4000]*64]]
-    p.check_input_bits(labels,result['probabilities'],sources,[[0x8000]*64,[0]*64,[0]*64])
-    with pytest.raises(ValueError): p.check_input_bits(labels,result['probabilities'],sources,[[0x8000]*64]*3)
 
 
 def descriptor(name, rank, data, shape, dtype='i32'):

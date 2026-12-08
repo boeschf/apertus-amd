@@ -1,6 +1,7 @@
 # Match the four-update VPP4 memory-fit workload, with ROCprof enabled.
 # Capture the same steady pipeline and optimizer windows as batched-P2P job 775429.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

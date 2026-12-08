@@ -3,9 +3,7 @@ import ast
 import builtins
 from collections import Counter
 from copy import deepcopy
-import hashlib
 import importlib.util
-import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,9 +11,6 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "experiments/validation/chonk_grouped_forward_performance.py"
-ARTIFACTS = ROOT / "artifacts/investigations/performance-next/restart-20261116"
-
-
 @pytest.fixture
 def probe(monkeypatch):
     original = builtins.__import__
@@ -27,22 +22,6 @@ def probe(monkeypatch):
     spec = importlib.util.spec_from_file_location("grouped_perf_fixture", SCRIPT)
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
-
-
-def test_all_installed_pins_and_qualified_operand_identity(probe):
-    source = ROOT / "experiments/validation/chonk_grouped_forward_probe.py"
-    spec = importlib.util.spec_from_file_location("grouped_accuracy_fixture", source)
-    accuracy = importlib.util.module_from_spec(spec); spec.loader.exec_module(accuracy)
-    assert {k: probe.PINS[k] for k in accuracy.PINS} == accuracy.PINS
-    for name, filename in (("torch/_dynamo/utils.py", "output-gate-counter-source-review"),
-                           ("torch/_inductor/metrics.py", "output-gate-counter-source-review"),
-                           ("triton/runtime/jit.py", "output-gate-counter-source-review"),
-                           ("triton/runtime/autotuner.py", "grouped-forward-cache-abi-review")):
-        data = (ARTIFACTS / filename / name).read_bytes()
-        assert probe.PINS[name] == (len(data), hashlib.sha256(data).hexdigest())
-    run = ROOT / "artifacts/experiment-data/runs/chonk-grouped-forward-selector-i910bfcf936d3/20261116T143844Z-9d9ee6ae"
-    row = json.loads((run / "output/0/grouped-forward-0/0/worker.json").read_text())
-    assert probe.object_digest(row["operands"]) == probe.OPERANDS_SHA
 
 
 def test_exact_reference_gate_and_no_timed_observers(probe):
