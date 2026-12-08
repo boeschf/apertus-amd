@@ -181,6 +181,8 @@ Name it `<workload>[-variant]-m<source>-i<image>`, using the first 12 hexadecima
 For image-native commands, omit `-m<source>`; choose a readable workload/variant label and keep the complete directory name within 64 lowercase letters, digits and hyphens.
 When changing either pin, rename the experiment directory to match; full hashes in `experiment.toml` remain authoritative.
 It owns the intended `nodes`, source commit, image selection, entry point, native Megatron `args`, environment, preparation commands, and procedure.
+Declare library variables in `[environment]` and any GEMM table inputs in `[gemm_tuning]`.
+The separate `[execution_environment]` table is retained for historical cache compatibility.
 For ordinary training, replace the entire `[procedure]` table with `kind = "train"`.
 For a new batch allocation, `--exclude nid002450` records the excluded node in the resolved resources and forwards it to `sbatch`.
 

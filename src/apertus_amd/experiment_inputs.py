@@ -15,11 +15,21 @@ GEMM_PREFIXES = ("PYTORCH_TUNABLEOP_", "TE_HIPBLASLT_")
 TABLES = ("tunableop", "hipblaslt")
 
 
+def declared_execution_environment(value):
+    """Read tracked library controls for tuned recipes and historical split recipes."""
+    if "execution_environment" in value:
+        return value["execution_environment"]
+    # Some legacy recipes declare tables but had no validator-set variables.
+    if "gemm_tuning" not in value or "legacy_cache_inputs_sha256" in value:
+        return {}
+    return {k: v for k, v in value.get("environment", {}).items() if k in EXECUTION_KEYS}
+
+
 def identity(value):
     """Return path-independent inputs for provenance and cache compatibility."""
     gemm = value.get("gemm_tuning", {})
     return {
-        "execution_environment": value.get("execution_environment", {}),
+        "execution_environment": declared_execution_environment(value),
         "gemm_tuning": {k: v["sha256"] if k in TABLES else v for k, v in gemm.items()},
     }
 
@@ -40,8 +50,10 @@ def resolve(value, recipe: Path, base_env):
             k in EXECUTION_KEYS and isinstance(v, str) and "\0" not in v for k, v in env.items()
         ):
             raise ValueError("invalid execution_environment")
-        if "TORCH_NCCL_DEBUG_INFO_TEMP_FILE" in env:
-            destination = Path(env["TORCH_NCCL_DEBUG_INFO_TEMP_FILE"])
+    if "execution_environment" in value or "gemm_tuning" in value:
+        watchdog = (base_env | value.get("execution_environment", {})).get("TORCH_NCCL_DEBUG_INFO_TEMP_FILE")
+        if watchdog is not None:
+            destination = Path(watchdog)
             if destination == Path("/apertus/output") or ".." in destination.parts or not destination.is_relative_to(
                 "/apertus/output"
             ):
@@ -115,11 +127,11 @@ def freeze(value, run):
 
 
 def execution_environment(value, inherited):
-    """Return only explicit overrides; reject undeclared ambient library controls."""
+    """Return managed variables to apply before Torch; reject undeclared ambient controls."""
     if "execution_environment" not in value and "gemm_tuning" not in value:
         return {}
     base = value["environment"]
-    selected = value.get("execution_environment", {})
+    selected = declared_execution_environment(value)
     for key in sorted(inherited):
         if key in EXECUTION_KEYS and inherited[key] not in (base.get(key), selected.get(key)):
             raise ValueError(f"unexpected inherited execution setting: {key}")
