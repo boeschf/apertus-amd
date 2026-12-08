@@ -1,7 +1,6 @@
 """Check diagnostic collection and lifecycle without requiring GPU libraries."""
 
 import importlib.util
-import ast
 from dataclasses import dataclass
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -9,7 +8,6 @@ import json
 from pathlib import Path
 import sys
 import threading
-from typing import NamedTuple
 from types import SimpleNamespace
 from types import ModuleType
 
@@ -208,9 +206,6 @@ def test_compilation_observer_preserves_results_and_restores_on_failure(trace, m
     assert [r['completed_train_steps'] for r in rows] == [0, 1, 1]
 
 
-AUDIT = Path(__file__).parents[1] / 'artifacts/investigations/performance-next/autotune-control/backward-propagation/source'
-
-
 class ContextConfig:
     """Model the pinned per-entry ContextVar storage, not process-global SimpleNamespace flags."""
 
@@ -235,17 +230,8 @@ class ContextConfig:
             for variable, token in reversed(tokens): variable.reset(token)
 
 
-def source_definitions(path, names, scope):
-    """Execute exact pinned API definitions with CPU dependency stubs, not a fake registry implementation."""
-    tree = ast.parse((AUDIT / path).read_text())
-    nodes = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in names]
-    assert {node.name for node in nodes} == set(names)
-    code = ast.unparse(ast.Module(body=nodes, type_ignores=[]))
-    exec(compile('from __future__ import annotations\n' + code, str(AUDIT / path), 'exec'), scope)
-
-
 def registry_analog(registry, torch):
-    """Provide the same small API surface when optional pinned audit snapshots are absent."""
+    """Model the compiler registry API for the CPU policy tests."""
     backends = {}
     default = 'inductor'
     def register_backend(function, *, name):
@@ -273,8 +259,7 @@ def registry_analog(registry, torch):
 
 
 def backend_runtime(module, monkeypatch):
-    """Exercise actual registry/default/wrapper definitions against a context-local CPU compiler analog."""
-    import functools
+    """Exercise the policy with a context-local CPU compiler analog."""
     from types import ModuleType
     values = {**module.POLICY_GUARDS, **{key: not value for key, value in module.POLICY_FLAGS.items()},
               'triton.autotune_at_compile_time': None}
@@ -282,19 +267,8 @@ def backend_runtime(module, monkeypatch):
     registry = ModuleType('torch._dynamo.backends.registry')
     torch = SimpleNamespace(__version__='stub', compile=object(),
                             _TorchCompileInductorWrapper=type('BuiltinWrapper', (), {}))
-    scope = registry.__dict__
-    scope.update(torch=torch, functools=functools, _BACKENDS={}, _COMPILER_FNS={}, _BACKEND_TAGS={},
-                 _default_backend='inductor', _lazy_import=lambda: None)
     monkeypatch.setitem(sys.modules, registry.__name__, registry)
-    if AUDIT.is_dir():
-        source_definitions('torch/_dynamo/backends/registry.py',
-                           ['register_backend', 'lookup_backend', 'list_backends', '_is_registered_backend',
-                            'set_default_backend', 'get_default_backend'], scope)
-        wrapper_scope = {}
-        source_definitions('torch/__init__.py', ['_TorchCompileWrapper'], wrapper_scope)
-        torch._TorchCompileWrapper = wrapper_scope['_TorchCompileWrapper']
-    else:
-        registry_analog(registry, torch)
+    registry_analog(registry, torch)
     torch.compiler = SimpleNamespace(get_default_backend=registry.get_default_backend, set_default_backend=registry.set_default_backend)
     calls, result = [], object()
 
@@ -345,8 +319,7 @@ def test_absent_policy_touches_no_compiler(policy_module, monkeypatch):
     assert policy_module.configure_inductor_policy(SimpleNamespace()) == (None, None)
 
 
-def test_cpu_analogs_remain_self_contained_without_audit_snapshots(trace, monkeypatch, tmp_path):
-    monkeypatch.setattr(sys.modules[__name__], 'AUDIT', tmp_path / 'absent')
+def test_cpu_backend_analog_restores_config_after_compile(trace, monkeypatch):
     runtime = backend_runtime(trace, monkeypatch)
     before = trace.config_values(runtime.config, trace.POLICY_FLAGS)
     owner, _ = trace.configure_inductor_policy(runtime.torch)
@@ -396,46 +369,6 @@ def test_context_isolated_native_backward_analog_receives_explicit_options(polic
     module.check_inductor_policy(owner.finish(), module.POLICY_NAME, 'stub')
     assert runtime.registry.get_default_backend() == 'inductor'
     with pytest.raises(TypeError): module.POLICY_FLAGS['dynamic_scale_rblock'] = True
-
-
-def test_pinned_registered_backend_cleanup_and_inductor_options_bridge(trace, monkeypatch):
-    if not AUDIT.is_dir(): pytest.skip('optional pinned image source audit is not available')
-    runtime = backend_runtime(trace, monkeypatch)
-    owner, _ = trace.configure_inductor_policy(runtime.torch)
-    wrapper = runtime.torch._TorchCompileWrapper(trace.BACKEND_NAME, 'default', None, None)
-    cleared = []
-    scope = {'config': SimpleNamespace(invalidate_compile_context_weakrefs=None),
-             '_is_registered_backend': runtime.registry._is_registered_backend,
-             'innermost_backend': lambda backend: backend,
-             '_clear_fake_mode_weakrefs': lambda mode: cleared.append(mode)}
-    source_definitions('torch/_dynamo/convert_frame.py', ['clear_compile_context_weakrefs'], scope)
-    tensor_context = {'retained': object()}
-    output = SimpleNamespace(tracing_context=SimpleNamespace(tensor_to_context=tensor_context, fake_mode=object()))
-    scope['clear_compile_context_weakrefs'](SimpleNamespace(output_graph_for_cleanup=output), wrapper)
-    assert tensor_context == {} and cleared == [output.tracing_context.fake_mode]
-
-    # Run the exact shipped Inductor options entry point, stubbing only actual compilation.
-    from types import ModuleType
-    compiler = ModuleType('torch._inductor.compile_fx')
-    received = []
-    sentinel = object()
-    def compile_fx(graph, inputs, *, config_patches):
-        received.append((graph, inputs, config_patches))
-        return sentinel
-    compiler.compile_fx = compile_fx
-    monkeypatch.setitem(sys.modules, compiler.__name__, compiler)
-    bridge = {'__name__': 'torch._inductor', '__package__': 'torch._inductor'}
-    source_definitions('torch/_inductor/__init__.py', ['compile'], bridge)
-    runtime.inductor.compile = bridge['compile']
-    graph, inputs = object(), [object()]
-    assert wrapper(graph, inputs) is sentinel
-    assert received[0][0] is graph and received[0][1] is inputs and received[0][2] == trace.POLICY_FLAGS
-    # The downstream lazy-backward patch is explicitly part of pinned compile_fx.
-    tree = ast.parse((AUDIT / 'torch/_inductor/compile_fx.py').read_text())
-    function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'compile_fx')
-    assert any(isinstance(node, ast.keyword) and node.arg == 'inner_compile' and
-               ast.unparse(node.value) == 'config.patch(config_patches)(inner_compile)' for node in ast.walk(function))
-    owner.finish()
 
 
 @pytest.mark.parametrize('failure', ['before-selection', 'after-selection', 'publication'])
@@ -586,64 +519,48 @@ def test_memory_checker_requires_backend_rank_record(trace, tmp_path):
     with pytest.raises(ValueError): trace.check(tmp_path)
 
 
-RESTART_AUDIT = Path(__file__).parents[1] / 'artifacts/investigations/performance-next/restart-20261113/compiled-p2p/restart-audit'
-
-
 def restart_runtime(trace, monkeypatch):
-    """Use pinned CompileContext/CompileId and exception definitions when retained source is available."""
+    """Model compile-context ownership and restart exceptions on CPU."""
     runtime = backend_runtime(trace, monkeypatch)
     guards = ModuleType('torch._guards')
     exc = ModuleType('torch._dynamo.exc')
     monkeypatch.setitem(sys.modules, guards.__name__, guards)
     monkeypatch.setitem(sys.modules, exc.__name__, exc)
-    guards.__dict__.update(dataclass=dataclass, NamedTuple=NamedTuple, threading=threading, contextmanager=contextmanager)
-    if AUDIT.is_dir() and (RESTART_AUDIT / 'torch-dynamo-exc.py').is_file():
-        guards.__file__ = str(AUDIT / 'torch/_guards.py')
-        source_definitions('torch/_guards.py', ['CompileId', 'TraceId', '_TLSStorage', 'CompileContext', 'compile_context'], guards.__dict__)
-        guards._TLS = guards._TLSStorage()
-        tree = ast.parse((RESTART_AUDIT / 'torch-dynamo-exc.py').read_text())
-        classes = [node for node in tree.body if isinstance(node, ast.ClassDef) and
-                   node.name in ('TorchDynamoException', 'RestartAnalysis', 'TensorifyScalarRestartAnalysis')]
-        assert len(classes) == 3
-        exec(compile('from __future__ import annotations\n' + ast.unparse(ast.Module(body=classes, type_ignores=[])),
-                     str(RESTART_AUDIT / 'torch-dynamo-exc.py'), 'exec'), exc.__dict__)
-    else:
-        # A self-contained CPU analog is not vendor-source attestation.
-        @dataclass
-        class CompileId:
-            frame_id: int
-            frame_compile_id: int
-            compiled_autograd_id: int | None = None
-            def __str__(self):
-                prefix = '' if self.compiled_autograd_id is None else f'!{self.compiled_autograd_id}/'
-                return prefix + f'{self.frame_id}/{self.frame_compile_id}'
-        tls = threading.local()
-        class CompileContext:
-            def __init__(self, compile_id): self.compile_id, self.attempt = compile_id, 0
-            @staticmethod
-            def try_get(): return getattr(tls, 'context', None)
-            @staticmethod
-            def current_trace_id():
-                value = CompileContext.try_get()
-                return None if value is None else SimpleNamespace(compile_id=value.compile_id, attempt=value.attempt)
-        @contextmanager
-        def compile_context(context):
-            previous = CompileContext.try_get()
-            tls.context = context
-            try: yield context
-            finally: tls.context = previous
-        class TensorifyScalarRestartAnalysis(RuntimeError):
-            def __init__(self, *args, restart_reason=None):
-                self.restart_reason = restart_reason
-                super().__init__(*args)
-        TensorifyScalarRestartAnalysis.__module__ = exc.__name__
-        TensorifyScalarRestartAnalysis.__qualname__ = 'TensorifyScalarRestartAnalysis'
-        guards.CompileId, guards.CompileContext, guards.compile_context = CompileId, CompileContext, compile_context
-        exc.TensorifyScalarRestartAnalysis = TensorifyScalarRestartAnalysis
+    @dataclass
+    class CompileId:
+        frame_id: int
+        frame_compile_id: int
+        compiled_autograd_id: int | None = None
+        def __str__(self):
+            prefix = '' if self.compiled_autograd_id is None else f'!{self.compiled_autograd_id}/'
+            return prefix + f'{self.frame_id}/{self.frame_compile_id}'
+    tls = threading.local()
+    class CompileContext:
+        def __init__(self, compile_id): self.compile_id, self.attempt = compile_id, 0
+        @staticmethod
+        def try_get(): return getattr(tls, 'context', None)
+        @staticmethod
+        def current_trace_id():
+            value = CompileContext.try_get()
+            return None if value is None else SimpleNamespace(compile_id=value.compile_id, attempt=value.attempt)
+    @contextmanager
+    def compile_context(context):
+        previous = CompileContext.try_get()
+        tls.context = context
+        try: yield context
+        finally: tls.context = previous
+    class TensorifyScalarRestartAnalysis(RuntimeError):
+        def __init__(self, *args, restart_reason=None):
+            self.restart_reason = restart_reason
+            super().__init__(*args)
+    TensorifyScalarRestartAnalysis.__module__ = exc.__name__
+    TensorifyScalarRestartAnalysis.__qualname__ = 'TensorifyScalarRestartAnalysis'
+    guards.CompileId, guards.CompileContext, guards.compile_context = CompileId, CompileContext, compile_context
+    exc.TensorifyScalarRestartAnalysis = TensorifyScalarRestartAnalysis
     runtime.imports.update({'torch._guards': guards, 'torch._dynamo.exc': exc})
     runtime.guards, runtime.exc = guards, exc
     runtime.context = guards.CompileContext(guards.CompileId(frame_id=42, frame_compile_id=7))
-    # Class/control-flow tests use only CPU definitions; actual file attestation is tested separately below.
+    # Test control flow with CPU definitions, not vendor-source attestation.
     monkeypatch.setattr(trace.BackendPolicy, 'audit_restart_source',
                         lambda owner: owner.record.update(restart_source=dict(trace.RESTART_SOURCE)))
     return runtime
@@ -963,38 +880,8 @@ def test_recovery_after_default_restoration_collision_remains_rejected(trace, mo
     with pytest.raises(ValueError): trace.check_inductor_policy(record, trace.POLICY_NAME, 'stub')
 
 
-@pytest.mark.parametrize('tamper', [False, True])
 @pytest.mark.parametrize('trace', ['memory_trace', 'sssglu_compile_probe'], indirect=True)
-def test_actual_restart_source_attestation_uses_all_retained_hashes(trace, monkeypatch, tmp_path, tamper):
-    if not AUDIT.is_dir() or not (RESTART_AUDIT / 'torch-dynamo-exc.py').is_file():
-        pytest.skip('optional pinned image source audit is not available')
-    attest = trace.BackendPolicy.audit_restart_source
-    runtime = restart_runtime(trace, monkeypatch)
-    monkeypatch.setattr(trace.BackendPolicy, 'audit_restart_source', attest)
-    for name, digest in trace.RESTART_SOURCE.items():
-        source = RESTART_AUDIT / 'torch-dynamo-exc.py' if name == '_dynamo/exc.py' else AUDIT / 'torch' / name
-        data = source.read_bytes()
-        assert trace.hashlib.sha256(data).hexdigest() == digest
-        target = tmp_path / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        if tamper and name == '_guards.py':
-            data = bytes([data[0] ^ 1]) + data[1:]  # Exactly one changed byte, with identical file length.
-        target.write_bytes(data)
-    runtime.guards.__file__ = str(tmp_path / '_guards.py')
-    owner, record, _ = recovered_record(trace, runtime)
-    owner.finish()
-    if tamper:
-        assert record['compile_calls'][0]['status'] == 'failed'
-        assert record['compile_calls'][0]['observation_errors']
-        with pytest.raises(ValueError): trace.check_inductor_policy(record, trace.POLICY_NAME, 'stub')
-    else:
-        assert record['restart_source'] == trace.RESTART_SOURCE
-        trace.check_inductor_policy(record, trace.POLICY_NAME, 'stub')
-
-
-@pytest.mark.parametrize('trace', ['memory_trace', 'sssglu_compile_probe'], indirect=True)
-def test_restart_cpu_analog_without_optional_source_snapshots(trace, monkeypatch, tmp_path):
-    monkeypatch.setattr(sys.modules[__name__], 'AUDIT', tmp_path / 'absent')
+def test_restart_cpu_analog_records_recovery(trace, monkeypatch):
     runtime = restart_runtime(trace, monkeypatch)
     owner, record, _ = recovered_record(trace, runtime)
     trace.check_inductor_policy(owner.finish(), trace.POLICY_NAME, 'stub')

@@ -19,6 +19,7 @@ def test_plan_uses_gh200_site_image_and_megatron_switches():
     resources = settings["resources"]
     assert (resources["nodes"], resources["gpus_per_node"], resources["cpus_per_node"]) == (16, 4, 288)
     assert resources["partition"] == "normal" and resources["cpu_bind"] == "map_ldom:0,1,2,3"
+    assert "mem_bind" not in resources and not any(a.startswith("--mem-bind") for a in settings["step"])
     assert settings["image_path"].endswith(
         "/objects/sha256/d04ec8ab6bd17f0af468ffe76f33ae690cbebda726bcf883192d6e47a8d28bc5/image.sqsh")
     assert settings["source"]["commit"] == "c9a43e7d52501905596d35693b57ecf03bd7912f"

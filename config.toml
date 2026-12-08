@@ -11,6 +11,8 @@ memory_gb = 0 # Slurm: all allocatable memory.
 time = "01:00:00"
 # Beverin: four 24-core/48-thread NUMA domains, one per MI300A.
 cpu_bind = "map_ldom:0,1,2,3"
+# Preferred-local NUMA placement; memory may still spill to other NUMA nodes.
+mem_bind = "local"
 distribution = "block:block"
 mpi = "pmix"
 network = "disable_rdzv_get"

@@ -1,5 +1,6 @@
 # Matched two-update trace with only the PP4/VPP2 layer placement changed.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

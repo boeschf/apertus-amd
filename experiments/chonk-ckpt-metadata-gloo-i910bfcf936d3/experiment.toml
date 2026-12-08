@@ -1,5 +1,6 @@
 # Signed checkpoint writer fixture; no model training or full-size checkpoint.
 nodes = 2
+mem_bind = "slurm-default"
 entrypoint = "tests/test_utils/python_scripts/qualify_checkpoint_metadata_gloo.py"
 args = []
 

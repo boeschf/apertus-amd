@@ -96,11 +96,17 @@ If you have reservation access, add `--reservation NAME` when submitting.
 To queue a run after another job, use `--dependency afterany:JOB_ID`, or `afterok:JOB_ID` to require its success.
 To keep a suspect node out of a new allocation, use `--exclude NODELIST` (for example `--exclude nid002418`); it is recorded in the run's `job.sh` and `resolved.json`.
 Resource overrides include `--nodes`, `--gpus-per-node`, `--cpus-per-task`, `--memory-gb`, `--time`, `--cpu-bind`, and `--distribution`.
-`--mem-bind local` (or `none`, `map_mem:...`) passes a Slurm memory binding to each task.
-On Beverin, `local` sets a preferred local NUMA node, not a strict bind: a rank still takes memory from other nodes when its own node is full.
+The Beverin site defaults to `--mem-bind=local`: it sets a preferred local NUMA node, and a rank can still take memory from other nodes.
+Precedence is `--mem-bind`, then recipe `mem_bind`, then site `[slurm].mem_bind`.
+Use `slurm-default` to omit the flag and reproduce an older launch, `none` to explicitly disable binding, or `map_mem:...` for an explicit map.
+The Daint site does not set a memory-binding default.
 Each included experiment records its intended allocation in top-level `nodes`; precedence is `--nodes`, then experiment `nodes`, then site `[slurm].nodes`.
 Rank placement is block across nodes; the site supplies within-node placement, CPU binding, MPI, and network options.
 Keep native batch sizes and parallelism arguments consistent with the selected GPU count.
+
+Recipes can declare `[gemm_tuning]` in `load-only` mode with SHA-256-pinned TunableOp and TE hipBLASLt CSVs under `experiments/inputs/`.
+The runner freezes the tables, verifies them before use, and gives each rank its own copies.
+Use a separate diagnostic recipe in `record` mode to generate candidate tables; do not enable active tuning in a benchmark.
 
 ## Results and cache reuse
 
@@ -148,7 +154,8 @@ New compiler keys are added to the cache, while existing complete objects win if
 Compatibility includes image, source, GPU target, and configured environment/preparation; different tensor sizes can add new specializations in the same namespace.
 
 A validated, bounded `cache_probe` runs without checkpoint I/O.
-Its explicit cold mode publishes after all training children have exited and validation passes.
+Use `[procedure]` with `kind = "cache_probe"` and launch with `--cache-mode cold` to skip restoration and publish after all training children have exited and validation passes.
+On success, `result.json` records the cache key and `cache.published_generation`.
 Its warm mode requires `--cache-generation` with a specific compatible immutable generation, verifies each rank's private hydration, and mounts the shared cache read-only.
 The cache-probe compatibility identity also includes the entry point and any pinned auxiliary source.
 

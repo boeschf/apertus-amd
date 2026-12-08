@@ -1,5 +1,6 @@
 # Full Swiss-AI replay diagnostic matched to the retained 766576 workload.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

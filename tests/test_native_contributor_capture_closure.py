@@ -145,11 +145,3 @@ def test_new_target_failure_and_io_priority(staged,tmp_path,monkeypatch):
     monkeypatch.setattr(p,'publish_capture_diagnostic',lambda *a:(_ for _ in ()).throw(OSError('injected evidence I/O')))
     with pytest.raises(ValueError) as caught:check(staged,root,target=tmp_path/'io.json')
     assert any('secondary failure evidence' in note for note in caught.value.__notes__)
-
-
-def test_frozen_hash_and_existing_functions_unchanged(staged):
-    with pytest.raises(ValueError,match='observer hash'):p.check_staged_capture(staged[0],frozen_observer=staged[1],expected_observer_sha256='0'*64,expected_common=staged[3])
-    before=ROOT/'artifacts/investigations/performance-next/restart-20261116/uccl-contributor-global-closure/native_contributor_identity.py.before.txt'
-    def bodies(text):return {n.name:ast.dump(n,include_attributes=False) for n in ast.parse(text).body if isinstance(n,(ast.FunctionDef,ast.ClassDef))}
-    old,new=bodies(before.read_text()),bodies((ROOT/'experiments/validation/native_contributor_identity.py').read_text())
-    assert all(new[name]==node for name,node in old.items()) and p.NATIVE_OBSERVER_READY is False

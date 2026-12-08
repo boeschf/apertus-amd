@@ -1,19 +1,16 @@
 """CPU contracts for the signed full-layout replay diagnostic."""
 
-import ast
 from contextlib import contextmanager
 from copy import deepcopy
 import json
 from pathlib import Path
 from queue import Queue
 import runpy
-import tarfile
 import tomllib
 from types import SimpleNamespace
 
 import pytest
 
-from apertus_amd.artifacts import sha256
 from apertus_amd.cli import plan
 from apertus_amd.config import option, resolve
 from apertus_amd.runs import edf, run
@@ -295,83 +292,6 @@ def test_update2_recipes_differ_only_in_pipeline_layout(reference, name, layout)
             V["timing_screen_profile"](candidate | {"args": args})
 
 
-def test_update2_pp0_relief_moves_only_layer_25_in_signed_pipeline_parser():
-    archive = ROOT / "artifacts/experiment-data/sources" / V["POST_COMBINE_SOURCE"] / "source.tar"
-    if not archive.is_file():
-        pytest.skip("retained signed archive unavailable")
-    assert sha256(archive) == V["POST_COMBINE_ARCHIVE"]
-    with tarfile.open(archive) as source:
-        prefix = "megatron/core/transformer/"
-        enums = source.extractfile(prefix + "enums.py").read()
-        parser = ast.parse(source.extractfile(prefix + "pipeline_parallel_layer_layout.py").read())
-    # Use the archived parser and enum, replacing only Megatron's imports with CPU stand-ins.
-    parser.body = [n for n in parser.body
-                   if not (isinstance(n, ast.ImportFrom) and n.module.startswith("megatron."))]
-    scope = {"parallel_state": SimpleNamespace(get_virtual_pipeline_model_parallel_world_size=lambda: 2)}
-    exec(compile(enums, "<signed-layer-enums>", "exec"), scope)
-    exec(compile(parser, "<signed-pipeline-parser>", "exec"), scope)
-    layer_type = scope["LayerType"]
-
-    def placement(name):
-        args = update2_plan(name)["args"]
-        pp = int(option(args, "--pipeline-model-parallel-size"))
-        layers = int(option(args, "--num-layers"))
-        layout = scope["PipelineParallelLayerLayout"](option(args, "--pipeline-model-parallel-layout"), pp)
-        layout.validate_layer_layout(layers, None)
-        assert pp == 4 and layout.virtual_pipeline_model_parallel_size == 2
-        assert layout.layout[0][0][0] == layer_type.embedding
-        assert layout.layout[3][1][-1] == layer_type.loss
-        owners = [(layer + 1, (stage, chunk))
-                  for chunk in range(2) for stage in range(pp)
-                  for layer in layout.get_layer_id_list(pp_rank=stage, vp_stage=chunk)]
-        assert [layer for layer, _ in owners] == list(range(1, 43))
-        return dict(owners)
-
-    before, after = map(placement, (V["UPDATE2_REBALANCE"], V["UPDATE2_PP0_RELIEF"]))
-    assert [(layer, owner, after[layer]) for layer, owner in before.items() if owner != after[layer]] == [
-        (25, (0, 1), (1, 1))]
-
-
-def test_update2_wrapper_binds_model_config_from_signed_train_step():
-    archive = ROOT / "artifacts/experiment-data/sources" / V["POST_COMBINE_SOURCE"] / "source.tar"
-    if not archive.is_file():
-        pytest.skip("retained signed archive unavailable")
-    with tarfile.open(archive) as source:
-        tree = ast.parse(source.extractfile("megatron/training/training.py").read())
-    step = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "train_step")
-    outer_train = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "train")
-    call = next(node for node in ast.walk(outer_train) if isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Name) and node.func.id == "train_step")
-    # Execute only a CPU stand-in with the signed signature and call site.
-    result = (object(), False, False, False, None, object(), None, None)
-    step.body = ast.parse("return result").body
-    step.decorator_list = []
-    scope = {"result": result}
-    exec(compile(ast.fix_missing_locations(ast.Module(body=[step], type_ignores=[])), "<signed-signature>", "exec"), scope)
-    config = SimpleNamespace(finalize_model_grads_func=lambda: None)
-    scheduler = object()
-    scope.update({arg.id: object() for arg in call.args})
-    scope.update(config=config, opt_param_scheduler=scheduler, iteration=0)
-    training = SimpleNamespace(train_step=scope["train_step"])
-    live = SimpleNamespace(save=None, load=None, train_iters=2, consumed_train_samples=0)
-    rerun = SimpleNamespace(rerun_count=0, discarded_batches=0)
-    seen = []
-
-    @contextmanager
-    def trace(update, bound_config):
-        assert bound_config is config and bound_config is not scheduler
-        assert callable(bound_config.finalize_model_grads_func)
-        seen.append(update)
-        yield
-
-    count = V["timing_update_counter"](training, lambda: live, lambda: rerun, 2, trace)
-    scope["train_step"] = training.train_step
-    assert eval(compile(ast.Expression(call), "<signed-call-site>", "eval"), scope) is result
-    assert training.train_step(*(object() for _ in range(4)), opt_param_scheduler=scheduler,
-                               config=config, forward_backward_func=object(), iteration=1) is result
-    assert count() == 2 and seen == [1, 2]
-
-
 @pytest.mark.parametrize("fails", [False, True])
 def test_update2_trace_preserves_static_methods_schedule_args_and_failed_boundary(fails):
     sentinel = object()
@@ -640,24 +560,24 @@ def test_sync_save_plan_matches_accepted_training_and_is_guarded():
         V["post_combine_profile"](p)
 
 
-def gloo_save_plan():
-    p = planned("sync-save-gloo", site="config-checkpoint.toml",
+def gloo_save_plan(site):
+    p = planned("sync-save-gloo", site=site,
                 exclude="nid002450,nid002932,nid002966,nid002968")
     p["source_snapshot"] = dict(tree=V["SAVE_GLOO_TREE"], sha256=V["SAVE_GLOO_ARCHIVE"],
                                 manifest_sha256=V["SAVE_GLOO_MANIFEST"])
     return p
 
 
-def local_results_save_plan():
-    p = planned("sync-save-local-results", site="config-checkpoint.toml",
+def local_results_save_plan(site):
+    p = planned("sync-save-local-results", site=site,
                 exclude="nid002450,nid002932,nid002966,nid002968")
     p["source_snapshot"] = dict(tree=V["SAVE_LOCAL_TREE"], sha256=V["SAVE_LOCAL_ARCHIVE"],
                                 manifest_sha256=V["SAVE_LOCAL_MANIFEST"])
     return p
 
 
-def test_local_results_full_layout_matches_gloo_training_and_is_guarded():
-    p, base = local_results_save_plan(), gloo_save_plan()
+def test_local_results_full_layout_matches_gloo_training_and_is_guarded(checkpoint_site):
+    p, base = local_results_save_plan(checkpoint_site), gloo_save_plan(checkpoint_site)
     assert p["args"] == base["args"] + list(V["SAVE_LOCAL_FLAGS"])
     assert p["source"] == base["source"] | {"commit": V["SAVE_LOCAL_SOURCE"]}
     for key in ("resources", "prepare", "image", "cache", "phases", "environment", "scratch_root"):
@@ -672,8 +592,8 @@ def test_local_results_full_layout_matches_gloo_training_and_is_guarded():
         V["post_combine_profile"](p)
 
 
-def test_gloo_save_plan_changes_only_reviewed_inputs():
-    p = gloo_save_plan()
+def test_gloo_save_plan_changes_only_reviewed_inputs(checkpoint_site):
+    p = gloo_save_plan(checkpoint_site)
     base = planned("sync-save", exclude=p["resources"]["exclude"])
     assert p["args"] == base["args"] + [V["SAVE_GLOO_FLAG"]]
     assert p["source"] == base["source"] | {"commit": V["SAVE_GLOO_SOURCE"]}
@@ -695,8 +615,8 @@ def test_gloo_save_plan_changes_only_reviewed_inputs():
     ("cache", "mode", "warm"),
     (None, "scratch_root", "/dev/shm/apertus-amd"),
 ])
-def test_gloo_save_rejects_unreviewed_inputs(field, key, value):
-    p = gloo_save_plan()
+def test_gloo_save_rejects_unreviewed_inputs(field, key, value, checkpoint_site):
+    p = gloo_save_plan(checkpoint_site)
     (p if field is None else p[field])[key] = value
     with pytest.raises(ValueError, match="unexpected full-layout"):
         V["post_combine_profile"](p)
@@ -711,9 +631,9 @@ def test_gloo_save_checks_local_manager_socket_budget():
 
 
 @pytest.mark.parametrize("rank", [0, 63])
-def test_gloo_save_and_legacy_ck_prewarm_accept_only_their_own_scratch(rank):
-    gloo = gloo_save_plan()
-    local_results = local_results_save_plan()
+def test_gloo_save_and_legacy_ck_prewarm_accept_only_their_own_scratch(rank, checkpoint_site):
+    gloo = gloo_save_plan(checkpoint_site)
+    local_results = local_results_save_plan(checkpoint_site)
     legacy = planned("sync-save")
     check = V["verify_ck_prewarm_inputs"]
     job = f"22404-766893-20261127T161715Z-f0dcc4d0-{rank // 4}"

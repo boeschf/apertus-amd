@@ -1,6 +1,7 @@
 # Matched batched-P2P follow-up to job 775360 (10/10/11/11 layout).
 # Disable pipeline P2P overlap; preserve eager RCCL and MoE expert overlap.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

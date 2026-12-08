@@ -1,6 +1,8 @@
 # Profiled GEMM tuning: job 777583 workload and ROCprof windows (VPP2, overlapped P2P, RCCL 16 channels) with
 # validator-set PyTorch TunableOp and TE hipBLASLt tuning over 1000 candidates, saved per rank.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "20e9a43bbb5fd9e48e5625e1667e9390a81f1db1d5322b20e5b549c57391728e"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -114,7 +116,19 @@ NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
 
+[execution_environment]
+NCCL_MAX_NCHANNELS = "16"
+NCCL_MAX_P2P_NCHANNELS = "16"
+NCCL_DEBUG_SUBSYS = "INIT,BOOTSTRAP,ENV,ALLOC"
+
+[gemm_tuning]
+mode = "record"
+te_run_count = 3
+te_algo_count = 1000
+tunableop_duration_ms = 10
+
 [procedure]
+launch_blocked = "Historical active GEMM tuning; requires separately reviewed execution."
 kind = "cache_probe"
 gpu_identity_timeout = 600
 startup_trace = true

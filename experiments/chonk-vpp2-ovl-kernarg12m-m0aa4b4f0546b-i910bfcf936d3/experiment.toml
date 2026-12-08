@@ -1,6 +1,8 @@
 # Kernarg pool: job 777546 workload (VPP2, overlapped P2P, RCCL 16 channels) with validator-set
 # HSA_KERNARG_POOL_SIZE=12582912 (Primus: avoids kernel-launch stalls); no ROCprof.
 nodes = 16
+mem_bind = "slurm-default"
+legacy_cache_inputs_sha256 = "cd4ecd0891410877feea9df95a1ed1e290b2d217ab99ed82d3ee1e129ffd3d9e"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
@@ -113,6 +115,17 @@ TORCH_LOGS = "recompiles,graph_breaks"
 NVTE_FLASH_ATTN = "1"
 NVTE_FUSED_ATTN = "1"
 NVTE_UNFUSED_ATTN = "1"
+
+[execution_environment]
+HSA_KERNARG_POOL_SIZE = "12582912"
+NCCL_MAX_NCHANNELS = "16"
+NCCL_MAX_P2P_NCHANNELS = "16"
+NCCL_DEBUG_SUBSYS = "INIT,BOOTSTRAP,ENV,ALLOC"
+TORCH_FR_BUFFER_SIZE = "20000"
+TORCH_NCCL_TRACE_BUFFER_SIZE = "20000"
+TORCH_NCCL_ENABLE_TIMING = "1"
+TORCH_NCCL_DUMP_ON_TIMEOUT = "1"
+TORCH_NCCL_DEBUG_INFO_TEMP_FILE = "/apertus/output/stall/nccl-watchdog-rank-"
 
 [procedure]
 kind = "cache_probe"

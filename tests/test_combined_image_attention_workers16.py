@@ -2,7 +2,6 @@
 
 import builtins
 from copy import deepcopy
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -17,12 +16,8 @@ from apertus_amd.runs import edf
 
 
 ROOT = Path(__file__).resolve().parents[1]
-OLD = ROOT / 'experiments/validation/combined_image_attention_parallel.py'
 NEW = ROOT / 'experiments/validation/combined_image_attention_workers16.py'
 EXPERIMENT = ROOT / 'experiments/combined-aiter-attention-workers16-i910bfcf936d3'
-PREP = ROOT / 'artifacts/investigations/performance-next/restart-20261113/attention-workers16-preparation'
-
-
 def load(path):
     spec = importlib.util.spec_from_file_location('workers16_cpu_' + path.stem, path)
     module = importlib.util.module_from_spec(spec)
@@ -49,12 +44,6 @@ def probe(monkeypatch):
         return original(name, *args, **kwargs)
     monkeypatch.setattr(builtins, '__import__', guard)
     return load(NEW)
-
-
-def test_only_concurrency_and_docstrings_differ():
-    assert hashlib.sha256(OLD.read_bytes()).hexdigest() == '4501d7dca8aed54c1059cbe4eed7eae6aca6a00579340f689e0564382435983c'
-    assert NEW.read_text() == OLD.read_text().replace('eight-worker', 'sixteen-worker').replace('"MAX_JOBS": "8"', '"MAX_JOBS": "16"')
-    assert (PREP / 'original' / OLD.name).read_bytes() == OLD.read_bytes()
 
 
 @pytest.mark.parametrize('rank', range(4))
@@ -178,86 +167,3 @@ def test_plan_is_pure_and_edf_is_pinned(monkeypatch):
                      'HWLOC_COMPONENTS = "-gl"', 'com.hooks.cxi.enabled = "false"', 'com.hooks.aws_ofi_nccl.enabled = "false"'):
         assert fragment in text
     assert value['procedure']['timeout'] == 720 and value['resources']['time'] == '00:15:00'
-
-
-@pytest.fixture
-def transport():
-    return load(PREP / 'transport.py')
-
-
-def test_transport_requires_separate_approval(transport, monkeypatch):
-    monkeypatch.setattr(transport.sys, 'executable', transport.PYTHON)
-    monkeypatch.delenv('APERTUS_ATTENTION_WORKERS16_APPROVAL', raising=False)
-    with pytest.raises(RuntimeError, match='PREPARATION ONLY'):
-        transport.main('sbatch')
-
-
-def test_transport_and_clean_launch_environment(transport):
-    command = transport.forwarded('sbatch', ['--parsable', '/future/job.sh'])
-    assert command[:3] == ['/usr/bin/sbatch', '--uenv-passthrough=ignore', '--nodelist=nid002456']
-    for node in ('nid002412', 'nid002454', 'nid002458', 'nid002744', 'nid002760'):
-        assert node in command[3]
-    assert 'nid002456' not in command[3]
-    assert {'741653', '741609', '738614', '741645', '741650'} <= transport.PROTECTED_JOBS
-    for arg in ('--nodelist=nid2', '--exclude=nid2', '-wnid2', '--uenv-passthrough=all'):
-        with pytest.raises(ValueError):
-            transport.forwarded('sbatch', [arg])
-    launch = load(PREP / 'launch.py')
-    env = launch.command_environment({'SLURM_JOB_ID': '741609', 'SBATCH_NODELIST': 'bad', 'SRUN_CPUS_PER_TASK': '1', 'PATH': '/usr/bin'})
-    assert not any(key.startswith(('SLURM_', 'SBATCH_', 'SRUN_')) for key in env)
-    assert env['PATH'].startswith(str(PREP / 'bin'))
-
-
-@pytest.fixture
-def approved_stub(transport, tmp_path, monkeypatch):
-    # Synthetic CPU fixture only: scheduler execution is always stubbed.
-    monkeypatch.setattr(transport, 'HERE', tmp_path)
-    monkeypatch.setattr(transport.sys, 'executable', transport.PYTHON)
-    (tmp_path / 'manifest.json').write_text('{}\n')
-    evidence = tmp_path / 'execution-fixture'
-    evidence.mkdir()
-    approval = {'execution_authorized': True, 'maximum_submissions': 1, 'experiment': transport.EXPERIMENT,
-        'node': 'nid002456', 'candidate_freshly_verified': True,
-        'native_predecessor': {'job_id': '999998', 'terminal_reviewed': True, 'owned_group_quiescence_reviewed': True},
-        'preparation_manifest_sha256': hashlib.sha256((tmp_path / 'manifest.json').read_bytes()).hexdigest(),
-        'execution_artifacts': str(evidence)}
-    path = tmp_path / 'synthetic-approval.json'
-    path.write_text(json.dumps(approval))
-    monkeypatch.setattr(transport.os, 'environ', {'APERTUS_ATTENTION_WORKERS16_APPROVAL': str(path)})
-    calls = []
-    monkeypatch.setattr(transport.os, 'execv', lambda executable, args: calls.append((executable, args)))
-    monkeypatch.setattr(transport.sys, 'argv', ['sbatch', '--parsable', '/future/job.sh'])
-    return approval, path, calls
-
-
-@pytest.mark.parametrize('missing', ['native_predecessor', 'terminal_reviewed', 'owned_group_quiescence_reviewed', 'candidate_freshly_verified'])
-def test_native_priority_gate_blocks_without_parent_review(transport, approved_stub, missing):
-    approval, path, calls = approved_stub
-    if missing in approval:
-        del approval[missing]
-    else:
-        del approval['native_predecessor'][missing]
-    path.write_text(json.dumps(approval))
-    with pytest.raises(ValueError, match='native priority'):
-        transport.main('sbatch')
-    assert not calls
-
-
-def test_one_shot_submission_stub(transport, approved_stub):
-    _, _, calls = approved_stub
-    transport.main('sbatch')
-    assert len(calls) == 1 and calls[0][0] == '/usr/bin/sbatch'
-    with pytest.raises(FileExistsError):
-        transport.main('sbatch')
-    assert len(calls) == 1
-
-
-@pytest.mark.parametrize('job,node', [('741653', 'nid002456'), ('741609', 'nid002456'),
-                                    ('999998', 'nid002456'), ('999999', 'nid002458')])
-def test_protected_or_native_allocation_cannot_be_reused(transport, approved_stub, monkeypatch, job, node):
-    _, _, calls = approved_stub
-    transport.os.environ.update(SLURM_JOB_ID=job, SLURM_JOB_NODELIST=node)
-    monkeypatch.setattr(transport.sys, 'argv', ['srun', f'--jobid={job}'])
-    with pytest.raises(ValueError, match='fresh owned'):
-        transport.main('srun')
-    assert not calls

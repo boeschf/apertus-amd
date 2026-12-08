@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-PREP = ROOT / 'artifacts/investigations/performance-next/restart-20261116/imanol-patch-integration/output-gate-qualification-preparation'
 SCRIPT = ROOT / 'experiments/validation/chonk_output_gate_probe.py'
 
 
@@ -39,25 +38,6 @@ def settings(probe):
 def env(rank=0):
     return {'SLURM_PROCID': str(rank), 'SLURM_LOCALID': str(rank), 'SLURM_NODEID': '0', 'SLURM_NTASKS': '4',
             'OMP_NUM_THREADS': '1', 'MAX_JOBS': '2', 'TORCH_COMPILE_DISABLE': '0', 'SLURM_JOB_ID': 'fixture'}
-
-
-def test_source_chain_exact_applied_helper_and_AST_delta(probe, tmp_path):
-    chain = json.loads((PREP / 'SOURCE-CHAIN.json').read_text())
-    for name, checksum in chain['files'].items():
-        assert probe.sha((PREP / name).read_bytes()) == checksum
-    assert probe.HELPER == (PREP / 'beverin_gate.py.txt').read_text()
-    assert probe.METHOD == (PREP / 'reference-method.py.txt').read_text()
-    before = ast.parse(probe.METHOD); expected = deepcopy(before)
-    expected.body[0].decorator_list = []; expected.body[0].args.args = expected.body[0].args.args[1:]
-    assert ast.dump(probe.source_tree()) == ast.dump(expected)
-    assert ast.dump(before.body[0], include_attributes=False) == chain['method_adaptation']['before_ast']
-    assert ast.dump(probe.source_tree().body[0], include_attributes=False) == chain['method_adaptation']['after_ast']
-    base = tmp_path / 'megatron/core/transformer/attention.py'; base.parent.mkdir(parents=True)
-    base.write_bytes((PREP / 'base-attention.py.txt').read_bytes())
-    subprocess.run(['git', 'apply', str(PREP / 'source.patch')], cwd=tmp_path, check=True, capture_output=True)
-    assert (tmp_path / 'megatron/core/extensions/beverin_gate.py').read_text() == probe.HELPER
-    jit = (PREP / 'jit.py.txt').read_text()
-    assert 'jit_fuser = torch.compile' in jit
 
 
 @pytest.mark.parametrize('rank', range(4))

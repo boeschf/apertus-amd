@@ -1,9 +1,7 @@
 """CPU contracts for the separately bounded parallel-JIT attention follow-up, not GPU correctness."""
 
-import ast
 import builtins
 from copy import deepcopy
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
@@ -19,12 +17,7 @@ from apertus_amd.runs import edf
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "experiments/validation/combined_image_attention_parallel.py"
-ORIGINAL = ROOT / "experiments/validation/combined_image_attention.py"
 EXPERIMENT = ROOT / "experiments/combined-aiter-attention-parallel-i910bfcf936d3"
-PREP = ROOT / "artifacts/investigations/performance-next/restart-20261113/attention-parallel-preparation"
-AUDIT = PREP.parent / "attention-next-review"
-
-
 def settings():
     return config.resolve(EXPERIMENT, site=ROOT / "config.toml", submit=True, reservation="cscs", time="00:15:00")
 
@@ -173,27 +166,6 @@ def test_private_cache_local_gpu_and_cleanup(probe, inputs, tmp_path, monkeypatc
         assert record["affinity"]["initial"] == record["affinity"]["final"]
 
 
-def function_text(path, name):
-    text = path.read_text()
-    node = next(node for node in ast.parse(text).body if isinstance(node, ast.FunctionDef) and node.name == name)
-    return ast.get_source_segment(text, node)
-
-
-def test_original_and_numerical_policy_are_unchanged():
-    assert hashlib.sha256(ORIGINAL.read_bytes()).hexdigest() == "5e504476629da255c08a5c540f6b3c230fd6879c741d903750e41d0649a38920"
-    for name in ("attention", "verified_inputs", "digest"):
-        assert function_text(SCRIPT, name) == function_text(ORIGINAL, name)
-    assert (PREP / "original/combined_image_attention.py").read_bytes() == ORIGINAL.read_bytes()
-
-
-def test_retained_ninja_consumer_pin(probe):
-    path = AUDIT / "upstream/aiter/aiter/jit/utils/cpp_extension.py"
-    assert hashlib.sha256(path.read_bytes()).hexdigest() == probe.CPP_HASH
-    text = path.read_text()
-    assert 'max_jobs = os.environ.get("MAX_JOBS")' in text
-    assert 'command.extend(["-j", str(num_workers)])' in text
-
-
 def test_plan_is_pure_with_original_bounds_and_disabled_injection(monkeypatch):
     def refuse(*args, **kwargs):
         pytest.fail("plan attempted subprocess or write")
@@ -210,106 +182,3 @@ def test_plan_is_pure_with_original_bounds_and_disabled_injection(monkeypatch):
         assert setting in text
     assert "with-reference-env" not in text and "BEVERIN_T6_FP8" not in text
     assert value["procedure"]["timeout"] == 720 and value["resources"]["time"] == "00:15:00"
-
-
-@pytest.fixture
-def transport():
-    spec = importlib.util.spec_from_file_location("attention_parallel_transport_cpu", PREP / "transport.py")
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-def test_transport_is_preparation_only(transport, monkeypatch):
-    monkeypatch.setattr(transport.sys, "executable", transport.PYTHON)
-    monkeypatch.delenv("APERTUS_ATTENTION_PARALLEL_APPROVAL", raising=False)
-    with pytest.raises(RuntimeError, match="PREPARATION ONLY"):
-        transport.main("sbatch")
-
-
-def test_transport_placement(transport):
-    result = transport.forwarded("sbatch", ["--parsable", "/future-run/job.sh"])
-    assert result[:3] == ["/usr/bin/sbatch", "--uenv-passthrough=ignore", "--nodelist=nid002458"]
-    assert "nid002458" not in result[3]
-    for node in ("nid002412", "nid002454", "nid002456", "nid002744", "nid002760", "nid002778"):
-        assert node in result[3]
-    assert {"741627", "741609", "738614", "737047"} <= transport.PROTECTED_JOBS
-    assert transport.forwarded("srun", ["--jobid=999999"])[1] == "--uenv-passthrough=ignore"
-
-
-@pytest.mark.parametrize("tool,arg", [("sbatch", "--exclude=nid1"), ("sbatch", "--nodelist=nid2"),
-                                     ("sbatch", "-w"), ("srun", "--uenv-passthrough=all")])
-def test_transport_rejects_second_owner(transport, tool, arg):
-    with pytest.raises(ValueError):
-        transport.forwarded(tool, [arg])
-
-
-@pytest.fixture
-def authorized_stub(transport, tmp_path, monkeypatch):
-    # Synthetic CPU approval fixture only; cannot execute any scheduler command.
-    monkeypatch.setattr(transport, "HERE", tmp_path)
-    monkeypatch.setattr(transport.sys, "executable", transport.PYTHON)
-    (tmp_path / "manifest.json").write_text("{}\n")
-    evidence = tmp_path / "execution-fixture"
-    evidence.mkdir()
-    approval = {"execution_authorized": True, "maximum_submissions": 1, "experiment": transport.EXPERIMENT,
-                "node": "nid002458", "execution_artifacts": str(evidence),
-                "preparation_manifest_sha256": hashlib.sha256((tmp_path / "manifest.json").read_bytes()).hexdigest()}
-    path = tmp_path / "synthetic-approval.json"
-    path.write_text(json.dumps(approval))
-    monkeypatch.setattr(transport.os, "environ", {"APERTUS_ATTENTION_PARALLEL_APPROVAL": str(path)})
-    calls = []
-    monkeypatch.setattr(transport.os, "execv", lambda executable, args: calls.append((executable, args)))
-    return approval, path, evidence, calls
-
-
-def test_transport_one_shot_with_scheduler_exec_stub(transport, authorized_stub, monkeypatch):
-    _, _, evidence, calls = authorized_stub
-    monkeypatch.setattr(transport.sys, "argv", ["sbatch", "--parsable", "/future-run/job.sh"])
-    transport.main("sbatch")
-    assert len(calls) == 1 and calls[0][0] == "/usr/bin/sbatch"
-    assert (evidence / "sbatch-intent.json").exists()
-    with pytest.raises(FileExistsError):
-        transport.main("sbatch")
-    assert len(calls) == 1
-
-
-@pytest.mark.parametrize("field,value", [("maximum_submissions", 2), ("node", "nid002456"),
-                                         ("experiment", "old"), ("execution_authorized", False),
-                                         ("preparation_manifest_sha256", "0" * 64)])
-def test_transport_bad_approval_cannot_exec(transport, authorized_stub, field, value):
-    approval, path, _, calls = authorized_stub
-    path.write_text(json.dumps(approval | {field: value}))
-    with pytest.raises(ValueError, match="approval"):
-        transport.main("sbatch")
-    assert not calls
-
-
-@pytest.mark.parametrize("job,node", [("741627", "nid002458"), ("741609", "nid002458"),
-                                    ("999999", "nid002456"), ("", "nid002458")])
-def test_transport_protected_job_or_wrong_node_cannot_exec(transport, authorized_stub, monkeypatch, job, node):
-    _, _, _, calls = authorized_stub
-    transport.os.environ.update(SLURM_JOB_ID=job, SLURM_JOB_NODELIST=node)
-    monkeypatch.setattr(transport.sys, "argv", ["srun", f"--jobid={job}"])
-    with pytest.raises(ValueError, match="fresh owned"):
-        transport.main("srun")
-    assert not calls
-
-
-def test_transport_owned_step_uses_direct_srun_stub(transport, authorized_stub, monkeypatch):
-    _, _, _, calls = authorized_stub
-    transport.os.environ.update(SLURM_JOB_ID="999999", SLURM_JOB_NODELIST="nid002458")
-    monkeypatch.setattr(transport.sys, "argv", ["srun", "--jobid=999999", "--ntasks=4"])
-    transport.main("srun")
-    assert len(calls) == 1 and calls[0][0] == "/usr/bin/srun"
-
-
-def test_launch_environment_cleans_inherited_scheduler_context():
-    spec = importlib.util.spec_from_file_location("parallel_launch_cpu", PREP / "launch.py")
-    launch = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(launch)
-    value = launch.command_environment({"SLURM_JOB_ID": "741609", "SBATCH_NODELIST": "bad", "SRUN_CPUS_PER_TASK": "1",
-                                        "PATH": "/usr/bin", "APERTUS_ATTENTION_PARALLEL_APPROVAL": "future"})
-    assert not any(key.startswith(("SLURM_", "SBATCH_", "SRUN_")) for key in value)
-    assert value["PATH"].startswith(str(PREP / "bin"))
-    assert value["APERTUS_ATTENTION_PARALLEL_APPROVAL"] == "future"

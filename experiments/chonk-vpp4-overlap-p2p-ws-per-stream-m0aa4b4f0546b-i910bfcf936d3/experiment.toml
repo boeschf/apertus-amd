@@ -1,6 +1,7 @@
 # Fault test: job 776022 workload (VPP4, overlapped P2P, lazy NCCL) with one TE GEMM workspace per stream.
 # The validator installs the workspace change and dumps Python stacks if an update stalls; no ROCprof.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

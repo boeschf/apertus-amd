@@ -1,5 +1,6 @@
 # Full Swiss-AI synchronous iteration-one checkpoint; Gloo for writer metadata only.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

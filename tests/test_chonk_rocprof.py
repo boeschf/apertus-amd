@@ -11,7 +11,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from apertus_amd.config import resolve
+from apertus_amd import experiment_inputs
+from apertus_amd.config import require_launchable, resolve
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -85,12 +86,13 @@ def test_profiler_layout_and_launch_guards(profile):
 
     flag = V["BATCHED_P2P_FLAG"]
     overlapped = profile in (V["EAGER_ROCPROF"], *V["OVERLAP_P2P_PROFILES"])
+    changed = deepcopy(settings)
     if overlapped:
-        settings["args"].append(flag)
+        changed["args"].append(flag)
     else:
-        settings["args"].remove(flag)
+        changed["args"].remove(flag)
     with pytest.raises(ValueError, match="P2P batching policy"):
-        V["timing_screen_profile"](settings)
+        V["timing_screen_profile"](changed)
 
 
 def test_stream_workspaces_are_keyed_by_current_stream(monkeypatch):
@@ -185,29 +187,47 @@ def test_stall_capture_arms_from_update_two_and_beats_per_call(monkeypatch, tmp_
 
 def test_stall_helper_captures_once_and_exits_with_parent(tmp_path):
     import subprocess
-    import shutil
+    import time
 
-    beat, out = tmp_path / "beat", tmp_path / "gdb.txt"
+    beat, out = tmp_path / "beat", tmp_path / "signal.txt"
     beat.write_bytes(b"armed")
     os.utime(beat, (0, 0))
-    parent = subprocess.Popen([sys.executable, "-c", "import signal, time; signal.signal(signal.SIGUSR1, "
-                               "lambda *a: open(%r, 'w').write('usr1')); time.sleep(60)" % str(tmp_path / "usr1")])
     memory = tmp_path / "mem.jsonl"
-    helper = subprocess.Popen([sys.executable, "-I", "-c", V["STALL_HELPER"], str(parent.pid), str(beat), str(out), "1",
-                               str(memory), "1", "0.2"])
-    try:
-        deadline = __import__("time").monotonic() + 45
-        while not (tmp_path / "usr1").exists() and __import__("time").monotonic() < deadline:
-            __import__("time").sleep(0.5)
-        assert (tmp_path / "usr1").read_text() == "usr1"
-    finally:
-        parent.kill()
-        parent.wait()
-    assert helper.wait(timeout=60) == 0
+    parent_code = """
+import os, signal, subprocess, sys, time
+from pathlib import Path
+signal.signal(signal.SIGUSR1, lambda *a: Path(sys.argv[1]).write_text("usr1"))
+helper = subprocess.Popen([sys.executable, "-I", "-c", sys.argv[2], str(os.getpid()), *sys.argv[3:]])
+print(helper.pid, flush=True)
+time.sleep(60)
+"""
+    with subprocess.Popen([sys.executable, "-c", parent_code, str(tmp_path / "usr1"), V["STALL_HELPER"],
+                           str(beat), str(out), "1", str(memory), "1", "0.2"],
+                          stdout=subprocess.PIPE, text=True) as parent:
+        try:
+            helper_pid = int(parent.stdout.readline())
+            deadline = time.monotonic() + 10
+            while not (tmp_path / "usr1").exists() or (
+                memory.exists() and len(memory.read_text().splitlines()) < 2
+            ):
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            assert (tmp_path / "usr1").read_text() == "usr1"
+        finally:
+            parent.kill()
+            parent.wait(timeout=5)
+    deadline = time.monotonic() + 5
+    while Path(f"/proc/{helper_pid}/status").exists():
+        try:
+            if "\nState:\tZ" in Path(f"/proc/{helper_pid}/status").read_text():
+                break
+        except FileNotFoundError:
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
     text = out.read_text()
     assert text.startswith("stall: no pipeline call for") and text.count("stall:") == 1
-    if shutil.which("gdb") is None:
-        assert "capture failed" in text
+    assert "capture failed" not in text
     samples = [json.loads(line) for line in memory.read_text().splitlines()]
     assert len(samples) >= 2 and all(s["armed"] for s in samples)
     assert samples[0]["status_kib"]["VmRSS"] > 0 and samples[0]["meminfo_kib"]["MemTotal"] > 0
@@ -215,6 +235,38 @@ def test_stall_helper_captures_once_and_exits_with_parent(tmp_path):
     assert isinstance(numa, str) or all(n["MemTotal"] > 0 for n in numa.values())
     # Missing sources (no KFD on the CPU suite) are recorded per field instead of stopping sampling.
     assert all(isinstance(s["kfd"], (dict, str)) and "shm_used_kib" in s for s in samples)
+
+
+def test_stall_capture_stops_helper_before_removing_signal_handler(tmp_path, monkeypatch):
+    import subprocess
+
+    cls = V["StallCapture"]
+    globals_ = cls.__init__.__globals__
+    calls = []
+
+    class Helper:
+        def terminate(self):
+            calls.append("terminate")
+
+        def wait(self, timeout):
+            calls.append(("wait", timeout))
+            if calls.count(("wait", timeout)) == 1:
+                raise subprocess.TimeoutExpired("helper", timeout)
+
+        def kill(self):
+            calls.append("kill")
+
+    helper = Helper()
+    monkeypatch.setattr(subprocess, "Popen", lambda args: helper)
+    monkeypatch.setitem(globals_, "faulthandler", SimpleNamespace(
+        register=lambda *a, **k: calls.append("register"),
+        unregister=lambda *a: calls.append("unregister"),
+    ))
+    capture = cls(tmp_path, 0, tmp_path / "beat")
+    capture.close()
+    capture.close()
+    assert calls == ["register", "terminate", ("wait", 2), "kill", ("wait", 2), "unregister"]
+    assert capture.python_stacks.closed and not capture.watcher.is_alive()
 
 
 def test_vpp4_profile_entrypoint_execs_rocprof(monkeypatch, tmp_path):
@@ -305,13 +357,24 @@ def test_stall_capture_environment_is_pinned(profile):
                        **_cache_and_binding(profile))
     settings["source_snapshot"] = _snapshot(profile)
     # The warm compiler-cache key includes the experiment environment, so it must stay unchanged.
-    assert not set(V["STALL_CAPTURE_ENV"]) & set(settings["environment"])
-    # The relief override replaces the experiment's explicit eager-connect setting in-process only.
+    assert "TORCH_FR_BUFFER_SIZE" not in settings["environment"]
+    assert settings["execution_environment"]["TORCH_FR_BUFFER_SIZE"] == "20000"
+    assert settings["execution_environment"]["TORCH_NCCL_DUMP_ON_TIMEOUT"] == "1"
     assert settings["environment"]["NCCL_RUNTIME_CONNECT"] == "0"
+    if profile in (V["VPP2_GEMM_TUNE"], V["VPP2_TUNED"], V["VPP2_FC2_PAD"]):
+        with pytest.raises(ValueError, match="launch blocked"):
+            require_launchable(settings)
+    else:
+        require_launchable(settings)
     assert V["timing_screen_profile"](settings)
     changed = deepcopy(settings)
     changed["environment"]["TORCH_FR_BUFFER_SIZE"] = "20000"
     with pytest.raises(ValueError, match="unexpected full-layout timing screen inputs"):
+        V["timing_screen_profile"](changed)
+    changed = deepcopy(settings)
+    changed["execution_environment"]["TORCH_FR_BUFFER_SIZE"] = "10000"
+    changed["legacy_cache_inputs_sha256"] = experiment_inputs.identity_digest(changed)
+    with pytest.raises(ValueError, match="unexpected timing screen execution inputs"):
         V["timing_screen_profile"](changed)
 
 
@@ -342,14 +405,21 @@ def test_stall_capture_marks_every_update(monkeypatch, tmp_path):
         ("update_enter", 1), ("update_exit", 1), ("update_enter", 2), ("update_exit", 2)]
 
 
-def test_memory_relief_env_is_only_runtime_connect():
-    assert V["MEMORY_RELIEF_ENV"] == {"NCCL_RUNTIME_CONNECT": "1"}
+def _recipe_input(profile):
+    return resolve(ROOT / "experiments" / profile, site=ROOT / "config.toml", submit=True,
+                   time=V["PROFILE_TIME"], **_cache_and_binding(profile))
+
+
+def test_memory_relief_env_overrides_runtime_connect():
+    settings = _recipe_input(V["VPP4_OVERLAP_RELIEF"])
+    assert settings["execution_environment"]["NCCL_RUNTIME_CONNECT"] == "1"
+    assert settings["procedure"]["empty_cache_after_update"] is True
     assert V["VPP4_OVERLAP_RELIEF"] in V["STALL_CAPTURE_PROFILES"]
     assert V["VPP4_OVERLAP_RELIEF"] in V["LAZY_NCCL_PROFILES"]
 
 
 def test_owner_profile_env_and_snapshot_ranks():
-    assert V["MEMORY_OWNERS_ENV"] == {"NCCL_DEBUG_SUBSYS": "INIT,BOOTSTRAP,ENV,ALLOC"}
+    assert _recipe_input(V["VPP4_OVERLAP_OWNERS"])["execution_environment"]["NCCL_DEBUG_SUBSYS"] == "INIT,BOOTSTRAP,ENV,ALLOC"
     assert V["VPP4_OVERLAP_OWNERS"] in V["STALL_CAPTURE_PROFILES"]
     assert set(V["MEMORY_SNAPSHOT_RANKS"]) == {0, 4, 16, 60}
 
@@ -387,13 +457,13 @@ def test_host_memory_record_and_snapshot_failure_are_recorded(tmp_path):
     assert row["tag"] == "update1-exit" and row["note"].startswith("failed")
 
 
-def test_nccl16_profile_caps_channels_in_process_only():
-    env = V["NCCL16_ENV"]
-    assert env["NCCL_MAX_NCHANNELS"] == env["NCCL_MAX_P2P_NCHANNELS"] == "16"
+def test_nccl16_profile_caps_channels_in_execution_inputs():
     assert V["VPP4_OVERLAP_NCCL16"] in V["STALL_CAPTURE_PROFILES"]
     settings = resolve(ROOT / "experiments" / V["VPP4_OVERLAP_NCCL16"], site=ROOT / "config.toml",
                        submit=True, time=V["VPP4_TIME"], cache_mode="warm",
                        cache_generation=V["UPDATE2_EAGER_GENERATION"])
+    env = settings["execution_environment"]
+    assert env["NCCL_MAX_NCHANNELS"] == env["NCCL_MAX_P2P_NCHANNELS"] == "16"
     assert not set(env) & set(settings["environment"])
 
 
@@ -408,7 +478,7 @@ def test_vpp2_overlap_profile_uses_vpp2_layout_and_bounds():
     assert V["BATCHED_P2P_FLAG"] not in args and V["UPDATE2_EAGER_FLAG"] not in args
     assert args[args.index("--train-iters") + 1] == "4"
     assert V["timing_child_timeout"](name) == V["PROFILE_TIMEOUT"]
-    assert not set(V["NCCL16_ENV"]) & set(settings["environment"])
+    assert not set(settings["execution_environment"]) & set(settings["environment"])
 
 
 def test_vpp2_overlap_rocprof_matches_batched_profile_except_p2p():
@@ -423,25 +493,27 @@ def test_vpp2_overlap_rocprof_matches_batched_profile_except_p2p():
 
 
 def test_gemm_tune_profile_times_candidates_without_touching_experiment_env():
-    env = V["GEMM_TUNE_ENV"]
-    assert env["TE_HIPBLASLT_TUNING_RUN_COUNT"] == "3" and env["TE_HIPBLASLT_TUNING_ALGO_COUNT"] == "64"
-    assert env["NCCL_MAX_NCHANNELS"] == "16"
     settings = resolve(ROOT / "experiments" / V["VPP2_GEMM_TUNE"], site=ROOT / "config.toml", submit=True,
                        time=V["PROFILE_TIME"], cache_mode="warm", cache_generation=V["UPDATE2_EAGER_GENERATION"])
     settings["source_snapshot"] = dict(zip(("tree", "sha256", "manifest_sha256"), V["UPDATE2_EAGER_SNAPSHOT"]))
     assert V["timing_screen_profile"](settings)
-    assert not {*env, "TE_HIPBLASLT_ALGO_SAVE"} & set(settings["environment"])
+    assert settings["gemm_tuning"] == dict(mode="record", te_run_count=3, te_algo_count=64)
+    assert settings["execution_environment"]["NCCL_MAX_NCHANNELS"] == "16"
+    with pytest.raises(ValueError, match="launch blocked"):
+        require_launchable(settings)
 
 
 def test_kernarg_profile_sets_pool_before_hip():
-    assert V["KERNARG_ENV"]["HSA_KERNARG_POOL_SIZE"] == "12582912"
+    assert _recipe_input(V["VPP2_KERNARG"])["execution_environment"]["HSA_KERNARG_POOL_SIZE"] == "12582912"
     assert V["VPP2_KERNARG"] in V["VPP2_FITS"] and V["VPP2_KERNARG"] in V["STALL_CAPTURE_PROFILES"]
 
 
 def test_tuned_profile_enables_both_tunings():
-    env = V["TUNED_ENV"]
+    cfg = _recipe_input(V["VPP2_TUNED"])
+    env = experiment_inputs.gemm_environment(cfg, Path("/apertus/output"), 1)
     assert env["PYTORCH_TUNABLEOP_ENABLED"] == env["PYTORCH_TUNABLEOP_TUNING"] == "1"
-    assert env["TE_HIPBLASLT_TUNING_ALGO_COUNT"] == "1000" and env["NCCL_MAX_NCHANNELS"] == "16"
+    assert env["TE_HIPBLASLT_TUNING_ALGO_COUNT"] == "1000"
+    assert cfg["execution_environment"]["NCCL_MAX_NCHANNELS"] == "16"
     assert V["VPP2_TUNED"] in V["VPP2_FITS"] and V["VPP2_TUNED"] in V["STALL_CAPTURE_PROFILES"]
 
 
@@ -464,15 +536,15 @@ def test_batched_tuned_rocprof_matches_batched_profile_and_loads_777797_choices(
     name = V["VPP2_BATCHED_TUNED_ROCPROF"]
     assert name in V["ROCPROF_PROFILES"] and name not in V["STALL_CAPTURE_PROFILES"]
     assert name not in V["OVERLAP_P2P_PROFILES"] and name not in V["LAZY_NCCL_PROFILES"]
-    assert V["LOADED_TUNING_ENV"] == {"PYTORCH_TUNABLEOP_ENABLED": "1", "PYTORCH_TUNABLEOP_TUNING": "0"}
+    assert new["gemm_tuning"]["mode"] == "load-only"
     new["source_snapshot"] = dict(zip(("tree", "sha256", "manifest_sha256"), V["UPDATE2_EAGER_SNAPSHOT"]))
     assert V["timing_screen_profile"](new)
-    tunable = [line.split(",") for line in V["TUNABLEOP_777797"].splitlines()]
+    tunable = [line.split(",") for line in Path(new["gemm_tuning"]["tunableop"]["path"]).read_text().splitlines()]
     assert [r[1] for r in tunable if r[0] == "Validator"] == [
         "PT_VERSION", "HIP_VERSION", "HIPBLASLT_VERSION", "GCN_ARCH_NAME", "ROCBLAS_VERSION"]
     assert len({(r[0], r[1]) for r in tunable if r[0] != "Validator"}) == 38
     assert all(len(r) == (3 if r[0] == "Validator" else 4) for r in tunable)
-    te = [line.split(",") for line in V["TE_ALGOS_777797"].splitlines()]
+    te = [line.split(",") for line in Path(new["gemm_tuning"]["hipblaslt"]["path"]).read_text().splitlines()]
     assert te[0][-2:] == ["algo_id", "aidx"] and len(te) == 36 and {len(r) for r in te} == {len(te[0])}
 
 
@@ -490,6 +562,28 @@ def test_calls_profile_matches_batched_tuned_and_profiles_every_pp3_rank():
     assert V["profile_ranks"](V["VPP2_BATCHED_TUNED_ROCPROF"]) == V["PROFILE_RANKS"]
     new["source_snapshot"] = dict(zip(("tree", "sha256", "manifest_sha256"), V["UPDATE2_EAGER_SNAPSHOT"]))
     assert V["timing_screen_profile"](new)
+
+
+def test_training_child_checks_frozen_execution_settings_before_prewarm(tmp_path, monkeypatch):
+    cfg = _recipe_input(V["VPP2_CALLS_ROCPROF"])
+    runner = V["run_timing_screen"]
+    settings = cfg["environment"] | cfg["execution_environment"] | experiment_inputs.gemm_environment(cfg, tmp_path, 0)
+    for k, value in settings.items():
+        monkeypatch.setenv(k, value)
+    monkeypatch.setenv("RANK", "0")
+    monkeypatch.setenv("WORLD_SIZE", "64")
+    monkeypatch.delenv("APERTUS_GPU_MEM_CAP_GIB", raising=False)
+    monkeypatch.setitem(runner.__globals__, "sha256", lambda _: V["UPDATE2_EAGER_SNAPSHOT"][2])
+    def prewarm(*args):
+        raise RuntimeError("reached prewarm")
+
+    monkeypatch.setitem(runner.__globals__, "prewarm_ck", prewarm)
+    args = (tmp_path, tmp_path / "source", cfg["entrypoint"], cfg["args"], cfg)
+    with pytest.raises(RuntimeError, match="reached prewarm"):
+        runner(*args)
+    monkeypatch.setenv("PYTORCH_TUNABLEOP_TUNING", "1")
+    with pytest.raises(ValueError, match="live and frozen timing screen inputs disagree"):
+        runner(*args)
 
 
 def test_call_timer_records_event_and_host_times_and_tokens(tmp_path, monkeypatch):
@@ -613,7 +707,7 @@ def test_mem_bind_profile_requires_srun_mem_bind_local():
     bound["source_snapshot"] = snapshot
     assert V["timing_screen_profile"](bound)
     assert "--mem-bind=local" in step_command(bound, Path("<run>"), cpus=48)
-    unbound = resolve(ROOT / "experiments" / name, **common)
+    unbound = resolve(ROOT / "experiments" / name, mem_bind="slurm-default", **common)
     unbound["source_snapshot"] = snapshot
     with pytest.raises(ValueError, match="mem-bind"):
         V["timing_screen_profile"](unbound)
@@ -633,7 +727,10 @@ def test_fc2_pad_profile_differs_from_mem_bind_only_in_source_and_cold_cache():
     bound = resolve(ROOT / "experiments" / V["VPP2_MEMBIND"], site=ROOT / "config.toml", submit=True,
                     time=V["PROFILE_TIME"], **_cache_and_binding(V["VPP2_MEMBIND"]))
     assert padded["args"] == bound["args"] and padded["environment"] == bound["environment"]
-    assert padded["procedure"] == bound["procedure"] and padded["resources"] == bound["resources"]
+    assert {k: v for k, v in padded["procedure"].items() if k != "launch_blocked"} == {
+        k: v for k, v in bound["procedure"].items() if k != "launch_blocked"
+    }
+    assert padded["resources"] == bound["resources"]
     assert padded["source"]["commit"] == V["FC2_PAD_SOURCE"] != bound["source"]["commit"]
     assert padded["cache"]["mode"] == "cold" and "generation" not in padded["cache"]
     snapshot = dict(zip(("tree", "sha256", "manifest_sha256"), V["FC2_PAD_SNAPSHOT"]))
@@ -663,4 +760,3 @@ def test_fc2_pad_rocprof_profiles_the_warm_padded_run():
                     cache_mode="warm", cache_generation=V["UPDATE2_EAGER_GENERATION"], mem_bind="local")
     with pytest.raises(ValueError):  # the 0aa4b4f generation is keyed to the old archive
         V["timing_screen_profile"](dict(stale, source_snapshot=_snapshot(name)))
-

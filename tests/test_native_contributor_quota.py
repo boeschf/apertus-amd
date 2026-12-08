@@ -112,20 +112,3 @@ def test_bounded_strict_json(tmp_path):
     path.write_bytes(b' '*65537)
     with pytest.raises(ValueError):p.preflight_read(path)
     with pytest.raises(ValueError):p.preflight_publish(tmp_path/'huge.json',{'x':'a'*65536})
-
-
-def test_prepared_mutation_refused_and_native_unchanged():
-    ps=proposals();decision=p.strict_allocate_quotas(ps,common());pr=prepared(32768,4096)
-    pr[0]['a_experts'].shape=(4096,7)
-    with pytest.raises(ValueError):p.approved_prepared_quotas(0,ps[0],pr,decision)
-    before=ROOT/'artifacts/investigations/performance-next/restart-20261116/uccl-contributor-global-preflight/typed-serializer-before.py.txt'
-    def bodies(text):
-        result={}
-        for n in ast.parse(text).body:
-            if not isinstance(n,(ast.FunctionDef,ast.ClassDef)) or n.name in {'write_rank_stage','preflight_publish'}: continue
-            if n.name=='ContributorCapture': n.body=[m for m in n.body if not isinstance(m,ast.FunctionDef) or m.name not in {'serialize_quiescent','__exit__'}]
-            result[n.name]=ast.dump(n,include_attributes=False)
-        return result
-    old,new=bodies(before.read_text()),bodies(SCRIPT.read_text())
-    assert all(new[name]==body for name,body in old.items())
-    assert p.IMPLEMENTATION_READY is False

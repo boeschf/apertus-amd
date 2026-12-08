@@ -37,6 +37,7 @@
 ## Verification
 
 - Run focused checks for each change, including failure paths for lifecycle changes; use `uv run --locked pytest -q` for the complete CPU suite.
+- Tests must run from a clean checkout without ignored `artifacts/` files or machine-local configuration.
 - Use scheduler stubs for submission tests and explicitly authorized allocations for real GPU/multi-node checks.
 - Use workload-appropriate numerical checks and keep baseline training independent of reference optimizations.
 - Distinguish scheduler completion, finite updates, checkpoint integrity, numerical equivalence, and cache reuse.

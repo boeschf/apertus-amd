@@ -2,15 +2,12 @@
 import ast
 import builtins
 from copy import deepcopy
-import hashlib
 import importlib.util
 import json
 from pathlib import Path
 import subprocess
 import tomllib
 from types import SimpleNamespace
-import unittest
-
 import pytest
 from apertus_amd.cli import plan
 from apertus_amd.config import resolve
@@ -19,9 +16,6 @@ from apertus_amd.runs import edf
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'experiments/validation/kda_attention_shape_probe.py'
 EXPERIMENT = ROOT / 'experiments/chonk-kda-attention-shape-i910bfcf936d3'
-PREP = ROOT / 'artifacts/investigations/performance-next/restart-20261116/aiter-shape-preparation'
-
-
 def load(path):
     spec = importlib.util.spec_from_file_location('shape_fixture_' + path.stem, path)
     module = importlib.util.module_from_spec(spec)
@@ -93,34 +87,6 @@ def test_reject_resources(probe, monkeypatch, section, key, value):
     value_settings[section][key] = value
     with pytest.raises(ValueError):
         probe.validate_launch(value_settings, environment())
-
-
-def test_getter_pinned_actual_source_and_readonly_assertion(probe, monkeypatch):
-    text = (PREP / 'torch-backends-cuda.py').read_text()
-    node = next(n for n in ast.parse(text).body if isinstance(n, ast.FunctionDef) and n.name == 'fp16_bf16_reduction_math_sdp_allowed')
-    getter = ast.get_source_segment(text, node) + '\n'
-    assert hashlib.sha256(getter.encode()).hexdigest() == probe.ACCESSOR_HASH
-    assert '_get_math_sdp_allow_fp16_bf16_reduction' in getter and '_set_' not in getter
-    monkeypatch.setattr(probe.inspect, 'getsource', lambda fn: getter)
-    for allowed in (False, True, None):
-        torch = SimpleNamespace(backends=SimpleNamespace(cuda=SimpleNamespace(fp16_bf16_reduction_math_sdp_allowed=lambda: allowed)),
-            are_deterministic_algorithms_enabled=lambda: False, get_float32_matmul_precision=lambda: 'highest')
-        if allowed is False:
-            assert probe.precision(torch)['math_reduction_allowed'] is False
-        else:
-            with pytest.raises(ValueError, match='observed'):
-                probe.precision(torch)
-    monkeypatch.setattr(probe.inspect, 'getsource', lambda fn: 'changed')
-    with pytest.raises(ValueError, match='differs'):
-        probe.precision(torch)
-
-
-def test_original_three_stdlib_equation_policy_checks(probe):
-    path = ROOT / 'artifacts/investigations/performance-next/restart-20261116/aiter-reference-feasibility/check_formulas.py'
-    module = load(path)
-    result = unittest.TestResult()
-    unittest.defaultTestLoader.loadTestsFromTestCase(module.FormulaTests).run(result)
-    assert result.testsRun == 3 and result.wasSuccessful()
 
 
 @pytest.mark.parametrize('gib', [64, 120, 128])

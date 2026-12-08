@@ -1,5 +1,6 @@
 # Checkpoint-free, two-update fault localization with bounded host traces.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

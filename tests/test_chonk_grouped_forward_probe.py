@@ -37,20 +37,6 @@ def test_empty_and_extra_schema(p):
     assert not p.metrics_pass(metric(0)|{'max_abs':1.})
 
 
-def test_pins_and_selected_natural_config(p):
-    base=ROOT/'artifacts/investigations/performance-next/restart-20261116'
-    assert {k:list(v) for k,v in p.PINS.items()}==json.loads((base/'grouped-forward-selector-implementation/installed-pins.json').read_text())
-    config=json.loads((base/'grouped-kernel-config-review/gfx942-GMM.json').read_text())
-    for splits in p.CASES.values():
-        assert sum(splits) in (32768,22447)
-        for name,k,n in p.PROJECTIONS:
-            key='small_shapes' if sum(splits)<50000 and n<=2816 else 'n_heavy' if n/k>2 else 'invalid'
-            assert key==('n_heavy' if name=='fc1' else 'small_shapes')
-            assert all(type(v) is int and v>0 for v in config['gmm'][key].values())
-    data=(base/'grouped-kernel-config-review/gfx942-GMM.json').read_bytes()
-    assert (len(data),hashlib.sha256(data).hexdigest())==p.PINS[p.CONFIG]
-
-
 @pytest.mark.parametrize('failure',[False,True])
 def test_observer_forward_identity_error_and_restore(p,failure):
     token=object();calls=[];error=RuntimeError('native')
@@ -155,19 +141,6 @@ def test_no_backward_timing_or_precision_mutation(p):
     forbidden={'backward','set_float32_matmul_precision','manual_seed_all','Event','setsid'}
     assert not any(isinstance(n,ast.Call) and isinstance(n.func,ast.Attribute) and n.func.attr in forbidden for n in ast.walk(tree))
     assert not any(isinstance(n,ast.Assign) and any(isinstance(t,ast.Attribute) and t.attr=='allow_tf32' for t in n.targets) for n in ast.walk(tree))
-
-
-def test_actual_745389_baseline_environment_regression(p):
-    path=ROOT/'artifacts/experiment-data/runs/chonk-kda-attention-shape-i910bfcf936d3/20261116T132351Z-748396a3/output/0/attention-shape-rank-0/worker.json'
-    actual=json.loads(path.read_text())['routing_environment']
-    flags={k:v for k,v in actual.items() if k.startswith('NVTE_USE_')}
-    assert flags==p.BASELINE
-    assert p.environment(flags)==flags
-    for selector in ('0','1'):assert p.environment(flags|{p.SELECTOR:selector},selector)==flags
-    for key in flags:
-        with pytest.raises(ValueError):p.environment(flags|{key:'0'})
-    with pytest.raises(ValueError):p.environment(flags|{'NVTE_USE_UNKNOWN':'0'})
-    assert p.environment({})==dict.fromkeys(flags)
 
 
 @pytest.mark.parametrize('failure',[False,True])

@@ -4,6 +4,7 @@ from pathlib import Path
 import re
 import tomllib
 
+from . import experiment_inputs
 from .artifacts import sha256
 
 
@@ -63,7 +64,8 @@ def resolve(experiment: Path, *, site: Path = Path("config.toml"), **overrides) 
     """Read settings without subprocesses or writes; retain unresolved allocation values."""
     path = experiment / "experiment.toml" if experiment.is_dir() else experiment
     value = tomllib.loads(path.read_text())
-    unknown = set(value) - {"nodes", "entrypoint", "args", "prepare", "source", "image", "environment", "procedure"}
+    unknown = set(value) - {"nodes", "mem_bind", "entrypoint", "args", "prepare", "source", "image", "environment",
+                            "procedure", "execution_environment", "gemm_tuning", "legacy_cache_inputs_sha256"}
     if unknown:
         raise ValueError(f"unknown experiment settings: {sorted(unknown)}")
     if "nodes" in value and (type(value["nodes"]) is not int or value["nodes"] < 1):
@@ -85,6 +87,10 @@ def resolve(experiment: Path, *, site: Path = Path("config.toml"), **overrides) 
         if script.suffix != ".py" or not script.is_file():
             raise ValueError("validation requires an existing Python script")
         validation = {"path": str(script), "sha256": sha256(script)}
+    if "empty_cache_after_update" in procedure and (
+        not bounded_probe or validation is None or procedure["empty_cache_after_update"] is not True
+    ):
+        raise ValueError("empty_cache_after_update=true requires a validated diagnostic probe")
     if procedure["kind"] == "restart" and validation is None:
         raise ValueError("restart procedure requires an explicit validation script")
     if "memory_telemetry" in procedure and (
@@ -198,6 +204,8 @@ def resolve(experiment: Path, *, site: Path = Path("config.toml"), **overrides) 
     resources = dict(settings["slurm"])
     if "nodes" in value:
         resources["nodes"] = value["nodes"]
+    if "mem_bind" in value:
+        resources["mem_bind"] = value.pop("mem_bind")
     for key in ("nodes", "gpus_per_node", "cpus_per_task", "memory_gb", "time", "cpu_bind", "mem_bind", "distribution", "reservation", "dependency", "exclude", "nodelist"):
         if overrides.get(key) is not None:
             resources[key] = overrides[key]
@@ -209,9 +217,13 @@ def resolve(experiment: Path, *, site: Path = Path("config.toml"), **overrides) 
     if any(rank >= resources["nodes"] * resources["gpus_per_node"]
            for rank in procedure.get("memory_mapping_ranks", [])):
         raise ValueError("memory_mapping_ranks contains a rank outside the allocation")
-    if "mem_bind" in resources and not re.fullmatch(r"(?:verbose,)?(?:none|local|map_mem:[0-9]+(?:,[0-9]+)*)",
-                                                    str(resources["mem_bind"])):
-        raise ValueError("mem-bind must be none, local or map_mem:<NUMA nodes>, optionally after verbose,")
+    if resources.get("mem_bind") == "slurm-default":
+        del resources["mem_bind"]
+    elif "mem_bind" in resources and not re.fullmatch(
+        r"(?:verbose,)?(?:none|local|map_mem:[0-9]+(?:,[0-9]+)*)", str(resources["mem_bind"])
+    ):
+        raise ValueError(f"mem-bind must be slurm-default, none, local or map_mem:<NUMA nodes> "
+                         f"(Slurm values accept a verbose, prefix); got {resources['mem_bind']!r}")
     if resources["distribution"].split(":", 1)[0] != "block":
         raise ValueError("node-level Slurm rank distribution must be block")
     if resources["memory_gb"] < 0 or not re.fullmatch(r"\d{2,3}:[0-5]\d:[0-5]\d", resources["time"]):
@@ -241,6 +253,7 @@ def resolve(experiment: Path, *, site: Path = Path("config.toml"), **overrides) 
     if any(k in RESERVED_ENV or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k) or not isinstance(v, str)
            for k, v in env.items()):
         raise ValueError("invalid or runtime-owned environment setting")
+    experiment_inputs.resolve(value, path.parent, env)
     scratch = Path(settings["scratch_root"])
     if ".." in scratch.parts or not scratch.is_relative_to("/dev/shm") or scratch == Path("/dev/shm"):
         raise ValueError("scratch_root must be a dedicated /dev/shm subdirectory")

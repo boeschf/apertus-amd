@@ -28,6 +28,7 @@ from threading import Event as ThreadEvent, Lock, Thread
 from time import monotonic, monotonic_ns, process_time_ns, sleep, time, time_ns
 from weakref import ref
 
+from apertus_amd import experiment_inputs
 from apertus_amd.artifacts import sha256, write_json
 from apertus_amd.config import CACHE_PATHS, option, phases
 from apertus_amd.entrypoint import train
@@ -99,7 +100,7 @@ VPP2_KERNARG = "chonk-vpp2-ovl-kernarg12m-m0aa4b4f0546b-i910bfcf936d3"
 # GEMM tuning in training: PyTorch TunableOp (torch GEMMs incl. the chunked LM head) and TE hipBLASLt tuning
 # over 1000 candidates (TE dense GEMMs); job 777546 workload otherwise. Both save their choices per rank.
 VPP2_TUNED = "chonk-vpp2-ovl-tuned-m0aa4b4f0546b-i910bfcf936d3"
-# Unprofiled VPP2_CALLS_ROCPROF workload (job 777817) launched with srun --mem-bind=local. Job 777822 showed that this
+# VPP2_CALLS_ROCPROF workload (job 777817) without ROCprof and with --mem-bind=local. Job 777822 showed that this
 # sets the preferred-local policy (numa_maps "prefer:N"), not a strict bind. Memory samples, allocator records, per-call
 # timing (with the FP8 dispatch token count) and GPU telemetry show placement, headroom and speed.
 VPP2_MEMBIND = "chonk-vpp2-bat16-membind-m0aa4b4f0546b-i910bfcf936d3"
@@ -123,7 +124,7 @@ MEM_BIND_PROFILES = (VPP2_MEMBIND, VPP2_FC2_PAD, VPP2_FC2_PAD_ROCPROF)
 VPP2_FITS = (VPP2_OVERLAP_NCCL16, VPP2_GEMM_TUNE, VPP2_KERNARG, VPP2_TUNED, VPP2_MEMBIND, VPP2_FC2_PAD)
 # Profiled match of BATCHED_P2P_ROCPROF (job 775429): only overlapped P2P, lazy NCCL and the RCCL cap differ.
 VPP2_OVERLAP_ROCPROF = "chonk-vpp2-ovl-nccl16-rocprof-m0aa4b4f0546b-i910bfcf936d3"
-# Profiled match of VPP2_OVERLAP_ROCPROF (job 777583) plus TUNED_ENV GEMM tuning.
+# Profiled match of VPP2_OVERLAP_ROCPROF (job 777583) plus active GEMM tuning.
 VPP2_TUNED_ROCPROF = "chonk-vpp2-ovl-tuned-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 # Profiled match of BATCHED_P2P_ROCPROF (job 775429) that loads the GEMM choices tuned in job 777797; no tuning.
 VPP2_BATCHED_TUNED_ROCPROF = "chonk-vpp2-bat-tuned-rocprof-m0aa4b4f0546b-i910bfcf936d3"
@@ -152,133 +153,31 @@ STREAM_WORKSPACE_PROFILES = (VPP4_OVERLAP_WS, VPP4_OVERLAP_STALL, VPP4_OVERLAP_R
 STALL_CAPTURE_PROFILES = (VPP4_OVERLAP_STALL, VPP4_OVERLAP_RELIEF, VPP4_OVERLAP_OWNERS, VPP4_OVERLAP_NCCL16,
                           VPP2_OVERLAP_NCCL16, VPP2_GEMM_TUNE, VPP2_KERNARG, VPP2_TUNED, VPP2_MEMBIND,
                           VPP2_FC2_PAD)
-# Job 777304 ran PP0/PP3 nodes out of RAM (GPU memory is GTT on MI300A) at update 2, with 25-29 GiB per
-# rank outside PyTorch. Lazy RCCL connection skips unused channel/protocol buffers. Set in-process before
-# the first communicator because the warm compiler-cache key includes the experiment environment.
-MEMORY_RELIEF_ENV = {"NCCL_RUNTIME_CONNECT": "1"}
-# Memory-owner diagnosis: RCCL logs every device and host allocation (ALLOC) on top of its defaults.
-# Set in-process before the first communicator, for the same warm-cache reason as above.
-MEMORY_OWNERS_ENV = {"NCCL_DEBUG_SUBSYS": "INIT,BOOTSTRAP,ENV,ALLOC"}
+# Verify the historical declarations but leave all library configuration to the runner.
+HISTORICAL_EXECUTION_PINS = {
+    VPP2_BATCHED_TUNED_ROCPROF: "bd1a1ac842badb98a6f000bf03f5b4122a28f0e6b223af4e7c5befb2b7946878",
+    VPP2_MEMBIND: "8803ec29ef6da5667d110aca6e4387fd21c1f4a7b1d65cbcb1dd1f2cc788bddc",
+    VPP2_FC2_PAD: "8803ec29ef6da5667d110aca6e4387fd21c1f4a7b1d65cbcb1dd1f2cc788bddc",
+    VPP2_CALLS_ROCPROF: "2161e84583155d185499e6789c935f543972066d5d306aeef81cf90a53afa343",
+    VPP2_FC2_PAD_ROCPROF: "2161e84583155d185499e6789c935f543972066d5d306aeef81cf90a53afa343",
+    VPP2_OVERLAP_NCCL16: "4eb3a85f38c4a71041019d519d44b61640d53df56f93addba1a75d6666fbaf46",
+    VPP4_OVERLAP_NCCL16: "4eb3a85f38c4a71041019d519d44b61640d53df56f93addba1a75d6666fbaf46",
+    VPP2_GEMM_TUNE: "88508c5a6317298a9b015bff2df88682d7e77865ce09f7d08c04c6eee86e8476",
+    VPP2_KERNARG: "cd4ecd0891410877feea9df95a1ed1e290b2d217ab99ed82d3ee1e129ffd3d9e",
+    VPP2_OVERLAP_ROCPROF: "b8cad117e3ae7bbd1608c4ffd7b700ebc87e31a7bb83fca125b89ab1b102d67b",
+    VPP2_TUNED: "4024bdd02cc3fb67229a657fbdf7b3e184e7a81e64af23f8bd6900130c3cea33",
+    VPP2_TUNED_ROCPROF: "20e9a43bbb5fd9e48e5625e1667e9390a81f1db1d5322b20e5b549c57391728e",
+    VPP4_OVERLAP_OWNERS: "ab5295e7c8236736e6716fcc88e87144ec8c2723f5f80541a0bc1b4334a626a5",
+    VPP4_OVERLAP_RELIEF: "7b4f15794254c8b4e420a54923884459e567ed2f6aaccb024c71fb33f5177b4d",
+    VPP4_OVERLAP_STALL: "764e5f05fb5dc9644bc79b541703a6e22ab2344156495feeebed2d2a057a35e1",
+}
 # PyTorch allocation history and snapshots only on these ranks: PP0 typical, PP0 embedding owner,
 # PP1, PP3 LM-head owner. Snapshots are large, so not every rank writes them.
 MEMORY_SNAPSHOT_RANKS = (0, 4, 16, 60)
-# Job 777433: RCCL held 17.6 GiB per rank, mostly per-channel buffers for 48-64 channels on every
-# communicator (2 MiB-padded IPC buffers, 64-channel inter-node P2P pools). Cap ring and P2P channels;
-# keep the ALLOC log to verify the saving. Set in-process like the other RCCL settings above.
-NCCL16_ENV = {"NCCL_MAX_NCHANNELS": "16", "NCCL_MAX_P2P_NCHANNELS": "16",
-              "NCCL_DEBUG_SUBSYS": "INIT,BOOTSTRAP,ENV,ALLOC"}
-# ROCm TE times the top hipBLASLt heuristic candidates per new GEMM shape and keeps the fastest. Timed calls
-# write the real output buffer, so the tuning run's numbers are discarded; each rank saves its choices to
-# output/te-algos/rank-N.csv (TE_HIPBLASLT_ALGO_SAVE, set per rank below) for an offline merge.
-GEMM_TUNE_ENV = {**NCCL16_ENV, "TE_HIPBLASLT_TUNING_RUN_COUNT": "3", "TE_HIPBLASLT_TUNING_ALGO_COUNT": "64"}
-# ROCr reads HSA_KERNARG_POOL_SIZE at runtime initialization, so it must be set before HIP starts.
-KERNARG_ENV = {**NCCL16_ENV, "HSA_KERNARG_POOL_SIZE": "12582912"}
-# Isolated (jobs 777637, 777647): TunableOp 549 -> 207 ms per LM-head microbatch; TE with 1000 candidates
-# 1.44x on its dense GEMMs (the faster hipBLASLt kernels are beyond the top 64). The 10 ms per-solution cap
-# keeps a rank's tuning pause short while EP peers wait in UCCL barriers (device timeout ~100 s).
-TUNED_ENV = {**NCCL16_ENV, "PYTORCH_TUNABLEOP_ENABLED": "1", "PYTORCH_TUNABLEOP_TUNING": "1",
-             "PYTORCH_TUNABLEOP_MAX_TUNING_DURATION_MS": "10",
-             "TE_HIPBLASLT_TUNING_RUN_COUNT": "3", "TE_HIPBLASLT_TUNING_ALGO_COUNT": "1000"}
-# Job 777797 tuning results, merged over its 64 ranks per GEMM problem (most common choice; TunableOp ties go
-# to the lower median time). Each rank writes its own copy under output/tuned-gemm/ and loads it without
-# tuning, so problems missing from the files keep the library defaults.
-LOADED_TUNING_ENV = {"PYTORCH_TUNABLEOP_ENABLED": "1", "PYTORCH_TUNABLEOP_TUNING": "0"}
-TUNABLEOP_777797 = """\
-Validator,PT_VERSION,2.14.0
-Validator,HIP_VERSION,716
-Validator,HIPBLASLT_VERSION,100401-39d8d603
-Validator,GCN_ARCH_NAME,gfx942:sramecc+:xnack-
-Validator,ROCBLAS_VERSION,5.7.0.39d8d603
-GemmTunableOp_BFloat16_TN,tn_3584_3584_3584_ld_3584_3584_3584,Gemm_Rocblas_-621290964,0.17267
-GemmTunableOp_BFloat16_NN,nn_3584_3584_3584_ld_3584_3584_3584,Gemm_Rocblas_-621286236,0.191137
-GemmTunableOp_BFloat16_TN,tn_1792_1792_1920_ld_1920_1920_1792,Gemm_Rocblas_-621291185,0.0347479
-GemmTunableOp_BFloat16_NN,nn_1792_1792_1792_ld_1792_1792_1792,Gemm_Rocblas_-621286211,0.0395867
-GemmTunableOp_BFloat16_NN,nn_1920_1792_1792_ld_1920_1792_1920,Gemm_Rocblas_-621286129,0.0401479
-GemmTunableOp_BFloat16_NT,nt_1792_1792_1920_ld_1792_1792_1792,Gemm_Hipblaslt_89944,0.0409917
-GemmTunableOp_BFloat16_TN,tn_1920_1792_1792_ld_1792_1792_1920,Gemm_Rocblas_-621291446,0.0407545
-GemmTunableOp_BFloat16_TN,tn_256_256_3584_ld_3584_3584_256,Gemm_Rocblas_-621291110,0.0109996
-GemmTunableOp_BFloat16_NN,nn_256_256_256_ld_256_256_256,Gemm_Rocblas_-621286179,0.00629646
-GemmTunableOp_BFloat16_NN,nn_3584_256_256_ld_3584_256_3584,Gemm_Rocblas_-621286132,0.00845686
-GemmTunableOp_BFloat16_NT,nt_128_128_3584_ld_128_128_128,Gemm_Rocblas_-621292253,0.0118759
-GemmTunableOp_BFloat16_NN,nn_128_128_128_ld_128_128_128,Gemm_Rocblas_-621286201,0.00853565
-GemmTunableOp_BFloat16_TN,tn_3584_128_128_ld_128_128_3584,Gemm_Rocblas_-621291172,0.00653666
-GemmTunableOp_BFloat16_TN,tn_128_128_3584_ld_3584_3584_128,Gemm_Rocblas_-621290960,0.00947226
-GemmTunableOp_BFloat16_NN,nn_3584_128_128_ld_3584_128_3584,Gemm_Rocblas_-621286115,0.00813485
-GemmTunableOp_BFloat16_TN,tn_1792_1792_3584_ld_3584_3584_1792,Gemm_Rocblas_-621291185,0.0589759
-GemmTunableOp_BFloat16_NN,nn_3584_1792_1792_ld_3584_1792_3584,Gemm_Rocblas_-621286211,0.0606585
-GemmTunableOp_BFloat16_NT,nt_1920_1920_3584_ld_1920_1920_1920,Gemm_Hipblaslt_89944,0.0688484
-GemmTunableOp_BFloat16_NN,nn_1920_1920_1920_ld_1920_1920_1920,Gemm_Rocblas_-621286129,0.0441274
-GemmTunableOp_BFloat16_TN,tn_3584_1920_1920_ld_1920_1920_3584,Gemm_Rocblas_-621291296,0.0724816
-GemmTunableOp_BFloat16_TN,tn_1920_1920_3584_ld_3584_3584_1920,Gemm_Rocblas_-621291185,0.0601561
-GemmTunableOp_BFloat16_NN,nn_3584_1920_1920_ld_3584_1920_3584,Gemm_Hipblaslt_90145,0.0681371
-GemmTunableOp_BFloat16_TN,tn_28_28_3584_ld_3584_3584_28,Gemm_Rocblas_-621291054,0.0132445
-GemmTunableOp_BFloat16_NN,nn_28_28_28_ld_28_28_28,Gemm_Rocblas_-621286153,0.00698906
-GemmTunableOp_BFloat16_NN,nn_3584_28_28_ld_3584_28_3584,Gemm_Rocblas_-621286206,0.00648504
-GemmTunableOp_BFloat16_NT,nt_1792_1792_3584_ld_1792_1792_1792,Gemm_Hipblaslt_89944,0.0676737
-GemmTunableOp_BFloat16_TN,tn_3584_1792_1792_ld_1792_1792_3584,Gemm_Rocblas_-621291336,0.0601585
-GemmTunableOp_BFloat16_TN,tn_3584_3584_8960_ld_8960_8960_3584,Gemm_Rocblas_-621290979,0.375163
-GemmTunableOp_BFloat16_NN,nn_8960_3584_3584_ld_8960_3584_8960,Gemm_Hipblaslt_90146,0.445685
-GemmTunableOp_BFloat16_TN,tn_896_896_3584_ld_3584_3584_896,Gemm_Rocblas_-621291174,0.0272118
-GemmTunableOp_BFloat16_NN,nn_896_896_896_ld_896_896_896,Gemm_Rocblas_-621286131,0.0132588
-GemmTunableOp_BFloat16_NN,nn_3584_896_896_ld_3584_896_3584,Gemm_Rocblas_-621286101,0.0228826
-GemmTunableOp_BFloat16_NT,nt_3584_3584_8960_ld_3584_3584_3584,Gemm_Hipblaslt_89996,0.46035
-GemmTunableOp_BFloat16_TN,tn_8960_3584_3584_ld_3584_3584_8960,Gemm_Hipblaslt_83459,0.440434
-GemmTunableOp_BFloat16_TN,tn_200064_512_3584_ld_3584_3584_200064,Gemm_Rocblas_-621291560,1.73064
-GemmTunableOp_BFloat16_NN,nn_3584_512_200064_ld_3584_200064_3584,Gemm_Hipblaslt_76348,1.64578
-GemmTunableOp_BFloat16_NT,nt_3584_8192_512_ld_3584_200064_3584,Gemm_Rocblas_-621292195,0.0696632
-GemmTunableOp_BFloat16_NT,nt_3584_3456_512_ld_3584_200064_3584,Gemm_Rocblas_-621292195,0.034271
-"""
-TE_ALGOS_777797 = """\
-dev_cap,m,n,k,trans_a,trans_b,type_a,type_b,type_d,bias_type,aux_type,lda,ldb,ldd,scale_mode,epi,comp,scale_type,fp4_alpha,ws_min,ws_max,algo_id,aidx
-904,11036,8192,3584,T,N,bfloat16,bfloat16,bfloat16,-,-,3584,3584,11036,0,-,f32,float32,0,0,33554432,90456,43
-904,3584,8192,128,T,N,bfloat16,bfloat16,bfloat16,-,-,128,128,3584,0,-,f32,float32,0,0,33554432,90500,144
-904,3584,8192,128,T,N,bfloat16,bfloat16,bfloat16,-,-,128,128,3584,0,bias,f32,float32,0,0,33554432,82555,235
-904,3584,8192,3584,T,N,bfloat16,bfloat16,bfloat16,-,-,3584,3584,3584,0,-,f32,float32,0,0,33554432,83066,916
-904,17920,8192,3584,T,N,bfloat16,bfloat16,bfloat16,-,-,3584,3584,17920,0,-,f32,float32,0,0,33554432,90438,86
-904,3584,8192,8960,T,N,bfloat16,bfloat16,bfloat16,-,-,8960,8960,3584,0,-,f32,float32,0,0,33554432,82527,375
-904,8960,8192,3584,T,N,bfloat16,bfloat16,bfloat16,-,-,3584,3584,8960,0,-,f32,float32,0,0,33554432,90438,86
-904,3840,8192,3584,T,N,bfloat16,bfloat16,bfloat16,-,-,3584,3584,3840,0,-,f32,float32,0,0,33554432,90440,88
-904,3584,8192,1920,T,N,bfloat16,bfloat16,bfloat16,-,-,1920,1920,3584,0,-,f32,float32,0,0,33554432,90466,112
-904,256,8192,3584,T,N,bfloat16,bfloat16,float32,-,-,3584,3584,256,0,-,f32,float32,0,0,33554432,103723,323
-904,1792,8192,3584,T,N,bfloat16,bfloat16,bfloat16,-,-,3584,3584,1792,0,-,f32,float32,0,0,33554432,83071,921
-904,3584,8192,1792,T,N,bfloat16,bfloat16,bfloat16,-,-,1792,1792,3584,0,-,f32,float32,0,0,33554432,83066,916
-904,1792,8192,3584,N,N,bfloat16,bfloat16,bfloat16,-,-,1792,3584,1792,0,-,f32,float32,0,0,33554432,76448,850
-904,1792,3584,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,1792,3584,1792,0,-,f32,float32,0,0,33554432,72603,413
-904,3584,8192,1792,N,N,bfloat16,bfloat16,bfloat16,-,-,3584,1792,3584,0,-,f32,float32,0,0,33554432,90174,71
-904,3584,8192,256,N,N,float32,float32,float32,-,-,3584,256,3584,0,-,f32,float32,0,0,33554432,302182,11
-904,3584,256,8192,N,T,float32,float32,float32,-,-,3584,256,3584,0,-,f32,float32,0,0,33554432,286247,961
-904,1920,8192,3584,N,N,bfloat16,bfloat16,bfloat16,-,-,1920,3584,1920,0,-,f32,float32,0,0,33554432,76579,981
-904,3584,8192,3840,N,N,bfloat16,bfloat16,bfloat16,-,-,3584,3840,3584,0,-,f32,float32,0,0,33554432,75713,115
-904,3584,8192,3584,N,N,bfloat16,bfloat16,bfloat16,-,-,3584,3584,3584,0,-,f32,float32,0,0,33554432,75713,114
-904,3584,8192,8960,N,N,bfloat16,bfloat16,bfloat16,-,-,3584,8960,3584,0,-,f32,float32,0,0,33554432,76634,863
-904,1920,3584,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,1920,3584,1920,0,-,f32,float32,0,0,33554432,72603,456
-904,3584,3840,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,3584,3840,3584,0,-,f32,float32,0,0,33554432,72564,573
-904,3584,1792,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,3584,1792,3584,0,-,f32,float32,0,0,33554432,72904,711
-904,3584,8960,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,3584,8960,3584,0,-,f32,float32,0,0,33554432,72454,463
-904,3584,3584,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,3584,3584,3584,0,-,f32,float32,0,0,33554432,89996,253
-904,128,8192,3584,N,N,bfloat16,bfloat16,bfloat16,-,-,128,3584,128,0,-,f32,float32,0,0,33554432,75918,294
-904,3584,8192,11036,N,N,bfloat16,bfloat16,bfloat16,-,-,3584,11036,3584,0,-,f32,float32,0,0,33554432,75713,107
-904,3584,11036,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,3584,11036,3584,0,-,f32,float32,0,0,33554432,73228,982
-904,128,3584,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,128,3584,128,0,-,f32,float32,0,3670016,33554432,72868,437
-904,128,3584,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,128,3584,128,0,bgradb,f32,float32,0,14794752,33554432,59580,703
-904,8960,8192,3584,N,N,bfloat16,bfloat16,bfloat16,-,-,8960,3584,8960,0,-,f32,float32,0,0,33554432,76538,940
-904,3584,8192,17920,N,N,bfloat16,bfloat16,bfloat16,-,-,3584,17920,3584,0,-,f32,float32,0,0,33554432,90174,71
-904,8960,3584,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,8960,3584,8960,0,-,f32,float32,0,0,33554432,72616,627
-904,3584,17920,8192,N,T,bfloat16,bfloat16,bfloat16,-,-,3584,17920,3584,0,-,f32,float32,0,0,33554432,72566,575
-"""
 MEMORY_HISTORY_ENTRIES = 200_000
 UPDATE_STALL_DUMP_SECS = 900
 STALL_CAPTURE_SECS = 90
 MEMORY_SAMPLE_SECS = 2
-# Flight recorder and watchdog-dump settings, set in-process before NCCL process groups exist.
-# They stay out of experiment.toml because the compiler-cache key includes that environment.
-STALL_CAPTURE_ENV = {
-    "TORCH_FR_BUFFER_SIZE": "20000",
-    "TORCH_NCCL_TRACE_BUFFER_SIZE": "20000",
-    "TORCH_NCCL_ENABLE_TIMING": "1",
-    "TORCH_NCCL_DUMP_ON_TIMEOUT": "1",
-    "TORCH_NCCL_DEBUG_INFO_TEMP_FILE": "/apertus/output/stall/nccl-watchdog-rank-",
-}
 VPP4_LAYOUT = "Ett|tt|tt|tt|ttt|tt|ttt|ttt|tt|ttt|ttt|ttt|ttt|ttt|ttt|tttL"
 VPP4_TIME = "02:00:00"
 VPP4_TIMEOUT = 6_600
@@ -4540,8 +4439,16 @@ def timing_screen_profile(frozen):
     p = frozen["procedure"]
     expected = dict(kind=kind, timeout=timing_child_timeout(name), gpu_identity_timeout=600, startup_trace=True,
                     validation="../validation/chonk_fnuz_oom.py", auxiliary_source=KDA_RELEASE)
+    if name == VPP4_OVERLAP_RELIEF:
+        expected["empty_cache_after_update"] = True
     if diagnostic:
         expected.update(memory_telemetry=True, scratch_telemetry=True)
+    pin = HISTORICAL_EXECUTION_PINS.get(name)
+    if frozen.get("legacy_cache_inputs_sha256") != pin or (
+        experiment_inputs.identity_digest(frozen) != pin if pin is not None
+        else bool(frozen.get("execution_environment") or frozen.get("gemm_tuning"))
+    ):
+        raise ValueError("unexpected timing screen execution inputs")
     if (digest(args) != POST_COMBINE_ARGS or digest(frozen["environment"]) != TIMING_SCREEN_ENV
             or (not layout_probe and digest(launch_resources) not in resources)
             or frozen["source"]["commit"] != source_commit
@@ -4593,7 +4500,7 @@ def install_stream_workspaces(grouped=False):
 
 
 STALL_HELPER = r"""
-import json, os, signal, subprocess, sys, time
+import json, os, signal, sys, time
 parent, beat, out, limit = int(sys.argv[1]), sys.argv[2], sys.argv[3], float(sys.argv[4])
 memory, node, period = (sys.argv[5], sys.argv[6] == "1", float(sys.argv[7])) if len(sys.argv) > 7 else (None, False, 5.0)
 STATUS = ("VmRSS", "RssAnon", "RssFile", "RssShmem", "VmPin", "VmLck", "VmSwap", "VmHWM", "VmPTE", "Threads")
@@ -4692,12 +4599,8 @@ def sample(armed, age):
     return record
 
 log = open(memory, "a", buffering=1) if memory else None
-fired, gdb, gdb_deadline = False, None, 0.0
-while True:
-    try:
-        os.kill(parent, 0)
-    except OSError:
-        break
+fired = False
+while os.getppid() == parent:
     try:
         armed, age = os.path.getsize(beat) > 0, time.time() - os.path.getmtime(beat)
     except OSError:
@@ -4710,23 +4613,13 @@ while True:
             f.write(f"stall: no pipeline call for {age:.0f} s at unix {time.time():.0f}\n")
             f.flush()
             try:
-                os.kill(parent, signal.SIGUSR1)
-                # Not waited on: memory samples continue while gdb attaches to a slow process.
-                gdb = subprocess.Popen(["gdb", "-p", str(parent), "-batch", "-nx", "-ex", "set pagination off",
-                                        "-ex", "set debuginfod enabled off", "-ex", "info threads",
-                                        "-ex", "thread apply all bt 40"], stdout=f, stderr=subprocess.STDOUT)
-                gdb_deadline = time.monotonic() + 300
-            except Exception as error:
+                if os.getppid() == parent:
+                    os.kill(parent, signal.SIGUSR1)
+            except OSError as error:
                 f.write(f"capture failed: {error!r}\n")
-    if gdb is not None and gdb.poll() is None and time.monotonic() > gdb_deadline:
-        gdb.kill()
-    if gdb is not None and gdb.poll() is not None:
-        gdb = None
     if not armed:
         fired = False
     time.sleep(period)
-if gdb is not None:
-    gdb.kill()
 """
 
 
@@ -4871,7 +4764,7 @@ class StallCapture:
     """Heartbeat every combined pipeline call from update 2 on; capture state when calls stop.
 
     A rank-private beat file is non-empty while an update is armed and its mtime is the last
-    call boundary. A separate helper process runs gdb on this process and sends SIGUSR1, which
+    call boundary. A separate helper process signals its parent with SIGUSR1, which
     faulthandler turns into Python stacks without needing the GIL. A daemon thread dumps the
     NCCL flight recorder when it can take the GIL. The helper also samples memory from start to
     exit into mem-rank-N.jsonl: this process's /proc status and KFD VRAM on every rank, and
@@ -4888,28 +4781,44 @@ class StallCapture:
         self.dir = output / "stall"
         self.dir.mkdir(exist_ok=True)
         self.beat.write_bytes(b"")
+        self.helper = None
         if not spawn:
             return
-        if any(key in os.environ for key in STALL_CAPTURE_ENV):
-            raise ValueError("stall capture settings must come only from the validator")
-        os.environ.update(STALL_CAPTURE_ENV)
-        # Kept open for the process lifetime: faulthandler writes to its descriptor.
+        self.stop = ThreadEvent()
+        # Keep the descriptor open until the signaling helper has exited.
         self.python_stacks = (self.dir / f"python-rank-{rank}.txt").open("w")
         faulthandler.register(signal.SIGUSR1, file=self.python_stacks, all_threads=True)
-        try:  # Allow the helper to ptrace this process under Yama ptrace_scope=1.
-            ctypes.CDLL(None, use_errno=True).prctl(0x59616D61, ctypes.c_ulong(-1), 0, 0, 0)
-        except (AttributeError, OSError):
-            pass
-        self.helper = subprocess.Popen([sys.executable, "-I", "-c", STALL_HELPER, str(os.getpid()),
-                                        str(self.beat), str(self.dir / f"gdb-rank-{rank}.txt"),
-                                        str(seconds), str(self.dir / f"mem-rank-{rank}.jsonl"),
-                                        str(int(local_rank == 0)), str(memory_period)])
-        Thread(target=self._watch, name="chonk-stall-watch", daemon=True).start()
+        try:
+            self.helper = subprocess.Popen([sys.executable, "-I", "-c", STALL_HELPER, str(os.getpid()),
+                                            str(self.beat), str(self.dir / f"stall-signal-rank-{rank}.txt"),
+                                            str(seconds), str(self.dir / f"mem-rank-{rank}.jsonl"),
+                                            str(int(local_rank == 0)), str(memory_period)])
+        except BaseException:
+            faulthandler.unregister(signal.SIGUSR1)
+            self.python_stacks.close()
+            raise
+        self.watcher = Thread(target=self._watch, name="chonk-stall-watch", daemon=True)
+        self.watcher.start()
+
+    def close(self):
+        """Stop the helper before removing the native signal handler."""
+        if self.helper is None:
+            return
+        self.stop.set()
+        self.helper.terminate()
+        try:
+            self.helper.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            self.helper.kill()
+            self.helper.wait(timeout=2)
+        self.helper = None
+        self.watcher.join(timeout=1)
+        faulthandler.unregister(signal.SIGUSR1)
+        self.python_stacks.close()
 
     def _watch(self):
         dumped = False
-        while True:
-            sleep(5)
+        while not self.stop.wait(5):
             try:
                 armed, age = self.beat.stat().st_size > 0, time() - self.beat.stat().st_mtime
             except OSError:
@@ -5125,10 +5034,10 @@ class Update2Trace:
 
 
 class CallTimer:
-    """Per-call CUDA-event and host times and received expert tokens on every rank, for PROFILE_UPDATES.
+    """Measure per-call current-stream event intervals, host times, and expert tokens.
 
-    Events are recorded on the current stream at each combined-1F1B call boundary and read only after the update
-    returns, so the update has no added GPU waits. The token count reads host tensor metadata only.
+    Synchronize the last event before reading the intervals. These intervals are not all-stream
+    GPU completion times. The token count reads host tensor metadata only.
     """
 
     def __init__(self, output, rank, sampling=None):
@@ -5208,6 +5117,7 @@ class CallTimer:
         (self.output / "calls").mkdir(exist_ok=True)
         write_json(self.output / "calls" / f"update-{update}-rank-{self.rank}.json", dict(
             rank=self.rank, update=update, host=socket.gethostname(), local_rank=int(os.environ["LOCAL_RANK"]),
+            event_scope="current-stream; waits for the last recorded event before reading",
             pipeline_rank=parallel_state.get_pipeline_model_parallel_rank(), device=device,
             pci=[getattr(props, key, None) for key in ("pci_domain_id", "pci_bus_id", "pci_device_id")],
             anchor=dict(unix_ns=time_ns(), monotonic_ns=monotonic_ns()), numa=numa_placement(), calls=calls))
@@ -5388,7 +5298,7 @@ class RocprofWindows:
 
 def call_timing_artifacts(output):
     """Require per-call timing from every rank for each profiled update and telemetry from every node."""
-    summary = {}
+    summary = {"event_scope": "current-stream; not all-stream GPU completion"}
     for update in PROFILE_UPDATES:
         medians = []
         for rank in range(WORLD):
@@ -5436,52 +5346,16 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
     eager = frozen["experiment"] in (*WARM_LAYOUT_PROFILES, *EAGER_TRAINING_PROFILES)
     manifest = (FC2_PAD_SNAPSHOT[2] if frozen["experiment"] in FC2_PAD_PROFILES
                 else UPDATE2_EAGER_SNAPSHOT[2] if eager else POST_COMBINE_MANIFEST)
+    rank = int(os.environ["RANK"])
+    execution_env = frozen.get("execution_environment", {}) | experiment_inputs.gemm_environment(frozen, output, rank)
     if (argv != frozen["args"] or entrypoint != frozen["entrypoint"]
-            or any(os.environ.get(k) != v for k, v in frozen["environment"].items())
+            or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
             or (eager and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
             or int(os.environ["WORLD_SIZE"]) != WORLD
             or sha256(Path("/apertus/source/manifest.json")) != manifest):
         raise ValueError("live and frozen timing screen inputs disagree")
-    relief = frozen["experiment"] == VPP4_OVERLAP_RELIEF
-    if relief:  # After the live/frozen check, before CK prewarm or train() can create a communicator.
-        os.environ.update(MEMORY_RELIEF_ENV)
+    relief = frozen["procedure"].get("empty_cache_after_update", False)
     owners = frozen["experiment"] == VPP4_OVERLAP_OWNERS
-    rccl_env = {VPP4_OVERLAP_OWNERS: MEMORY_OWNERS_ENV, VPP4_OVERLAP_NCCL16: NCCL16_ENV,
-                VPP2_OVERLAP_NCCL16: NCCL16_ENV, VPP2_OVERLAP_ROCPROF: NCCL16_ENV,
-                VPP2_GEMM_TUNE: GEMM_TUNE_ENV, VPP2_KERNARG: KERNARG_ENV,
-                VPP2_TUNED: TUNED_ENV, VPP2_TUNED_ROCPROF: TUNED_ENV,
-                VPP2_BATCHED_TUNED_ROCPROF: LOADED_TUNING_ENV,
-                VPP2_CALLS_ROCPROF: {**NCCL16_ENV, **LOADED_TUNING_ENV},
-                VPP2_MEMBIND: {**NCCL16_ENV, **LOADED_TUNING_ENV},
-                VPP2_FC2_PAD: {**NCCL16_ENV, **LOADED_TUNING_ENV},
-                VPP2_FC2_PAD_ROCPROF: {**NCCL16_ENV, **LOADED_TUNING_ENV}}.get(frozen["experiment"], {})
-    if "HSA_KERNARG_POOL_SIZE" in rccl_env:
-        import torch
-
-        if torch.cuda.is_initialized():
-            raise ValueError("HIP is already initialized; HSA_KERNARG_POOL_SIZE would be ignored")
-    if frozen["experiment"] in (VPP2_GEMM_TUNE, VPP2_TUNED, VPP2_TUNED_ROCPROF):
-        (output / "te-algos").mkdir(exist_ok=True)
-        rccl_env = {**rccl_env, "TE_HIPBLASLT_ALGO_SAVE": str(output / "te-algos" / f"rank-{os.environ['RANK']}.csv")}
-    if frozen["experiment"] in (VPP2_TUNED, VPP2_TUNED_ROCPROF):
-        (output / "tunableop").mkdir(exist_ok=True)
-        # TunableOp replaces %d with the device ordinal; the rank keeps per-rank files distinct.
-        rccl_env = {**rccl_env, "PYTORCH_TUNABLEOP_FILENAME": str(output / "tunableop" / f"rank-{os.environ['RANK']}-%d.csv")}
-    if frozen["experiment"] in LOADED_TUNING_PROFILES:
-        # Rank-private copies: no rank reads a file another rank may be writing. TunableOp replaces %d with
-        # the device ordinal (the local rank) and may rewrite its file at exit.
-        tuned = output / "tuned-gemm"
-        tuned.mkdir(exist_ok=True)
-        rank_id, local = os.environ["RANK"], os.environ["LOCAL_RANK"]
-        (tuned / f"tunableop-rank-{rank_id}-{local}.csv").write_text(TUNABLEOP_777797)
-        (tuned / f"te-algos-rank-{rank_id}.csv").write_text(TE_ALGOS_777797)
-        rccl_env = {**rccl_env, "PYTORCH_TUNABLEOP_FILENAME": str(tuned / f"tunableop-rank-{rank_id}-%d.csv"),
-                    "TE_HIPBLASLT_ALGO_LOAD": str(tuned / f"te-algos-rank-{rank_id}.csv")}
-    if rccl_env:
-        if any(key in os.environ for key in rccl_env):
-            raise ValueError("RCCL and TE diagnostic settings must come only from the validator")
-        os.environ.update(rccl_env)
-    rank = int(os.environ["RANK"])
     steps = int(option(argv, "--train-iters"))
     ck = []
     diagnostic = frozen["experiment"] in UPDATE2_DIAGNOSTICS
@@ -5509,8 +5383,9 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
                      else None)
             if stall_capture:
                 beat = Path(os.environ["XDG_CACHE_HOME"]).parent / "stall-beat"
-                trace = StallCapture(output, rank, beat, local_rank=int(os.environ["LOCAL_RANK"]),
-                                     owners=owners).observe
+                observer["stall_capture"] = StallCapture(output, rank, beat, local_rank=int(os.environ["LOCAL_RANK"]),
+                                                        owners=owners)
+                trace = observer["stall_capture"].observe
             if frozen["experiment"] in CALL_TIMER_PROFILES:
                 sampling = None
                 if os.environ["LOCAL_RANK"] == "0":
@@ -5588,14 +5463,14 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
 
             torch.distributed.destroy_process_group()
             receipt = dict(rank=rank, ck=ck, kda=evidence, updates=observer["updates"]())
-            if relief:
-                receipt["memory_relief_env"] = {k: os.environ.get(k) for k in MEMORY_RELIEF_ENV}
-            if rccl_env:
-                receipt["rccl_env"] = {k: os.environ.get(k) for k in rccl_env}
+            if execution_env:
+                receipt["execution_environment"] = {k: os.environ.get(k) for k in execution_env}
             if stream_workspaces:
                 receipt["te_stream_workspaces"] = observer["workspaces"]()
             write_json(output / f"timing-screen-rank-{rank}.json", receipt)
         finally:
+            if "stall_capture" in observer:
+                observer["stall_capture"].close()
             if stream_workspaces and not stall_capture:
                 faulthandler.cancel_dump_traceback_later()
             sys.meta_path.remove(finder)
@@ -5731,6 +5606,15 @@ def check_timing_screen(run):
                     or receipt["kda"] != {k: KDA_RELEASE[k] for k in ("commit", "sha256")}
                     or imports["verified_modules"] <= 0):
                 raise ValueError(f"incomplete timing screen receipt for rank {rank}")
+            expected_env = frozen.get("execution_environment", {}) | experiment_inputs.gemm_environment(
+                frozen, Path("/apertus/output"), rank
+            )
+            if expected_env:
+                prepared = json.loads((output / f"execution-inputs-rank-{rank}.json").read_text())
+                if (receipt.get("execution_environment") != expected_env
+                        or prepared != {"rank": rank, "environment": expected_env,
+                                        "inputs": experiment_inputs.identity(frozen)}):
+                    raise ValueError(f"rank {rank} execution inputs differ from frozen inputs")
             text = (output / f"rank-{rank}.log").read_text(errors="replace")
             verify_ck_rank(receipt["ck"], text, rank, handoffs[rank // 4])
             if frozen["experiment"] in (*VPP4_PROFILES, *VPP2_FITS):

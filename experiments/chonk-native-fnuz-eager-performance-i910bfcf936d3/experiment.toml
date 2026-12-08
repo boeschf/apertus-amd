@@ -1,5 +1,6 @@
 # Warm 60-update measurement; retain all samples and windows 11–26 and 45–60.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

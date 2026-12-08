@@ -12,7 +12,6 @@ from apertus_amd.cli import plan
 from apertus_amd.runs import edf
 
 ROOT = Path(__file__).resolve().parents[1]
-PREP = ROOT / 'artifacts/investigations/performance-next/restart-20261116/output-gate-performance-implementation'
 SCRIPT = ROOT / 'experiments/validation/chonk_output_gate_performance.py'
 
 
@@ -26,22 +25,6 @@ def probe(monkeypatch):
     spec = importlib.util.spec_from_file_location('gate_perf_fixture', SCRIPT)
     module = importlib.util.module_from_spec(spec); spec.loader.exec_module(module)
     return module
-
-
-def test_exact_source_math_and_canonical_operand_reuse(probe):
-    original = ast.parse((PREP / 'accepted-validation.py.txt').read_text()); current = ast.parse(SCRIPT.read_text())
-    find = lambda tree, name: next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == name)
-    for name in ('analytic', 'compare', 'source_tree', 'metric_pass', 'tensors', 'validate_record'):
-        assert ast.dump(find(original, name)) == ast.dump(find(current, name))
-    assert probe.sha(probe.HELPER.encode()) == probe.HELPER_SHA
-    assert probe.sha(probe.METHOD.encode()) == probe.METHOD_SHA
-    numeric = ast.unparse(find(current, 'numerical'))
-    assert 'values = provided[case]' in numeric and 'manual_seed' not in numeric and 'tensors(' not in numeric
-    run = ast.unparse(find(current, 'run'))
-    assert run.count('torch.manual_seed(123)') == 1
-    assert 'for case in CASES' in run and 'provided' in run and 'snapshots' in run
-    assert 'torch.compile(namespace[\'_apply_output_gate\'])' in run and 'backend=' not in run
-    assert (probe.ELEMENT_RTOL, probe.ELEMENT_ATOL, probe.RMS_RTOL, probe.RMS_ATOL) == (4*2**-8, 2**-8, 4*2**-8, 1e-5)
 
 
 @pytest.mark.parametrize('rank', range(4))

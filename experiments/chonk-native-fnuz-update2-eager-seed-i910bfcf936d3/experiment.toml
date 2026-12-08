@@ -1,5 +1,6 @@
 # One cold full-geometry update with eager NCCL; publish only after validation.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [

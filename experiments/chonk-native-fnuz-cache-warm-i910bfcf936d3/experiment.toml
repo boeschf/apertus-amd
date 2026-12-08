@@ -1,5 +1,6 @@
 # Four checkpoint-free Swiss-AI updates from a pinned portable compiler cache.
 nodes = 16
+mem_bind = "slurm-default"
 entrypoint = "pretrain_gpt.py"
 prepare = [["make", "-C", "megatron/core/datasets"]]
 args = [
