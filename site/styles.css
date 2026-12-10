@@ -1,0 +1,69 @@
+:root {
+  --story-ink: #17283a;
+  --story-accent: #00645d;
+  --story-border: #c8dbd7;
+}
+
+body {
+  color: var(--story-ink);
+}
+
+.quarto-title h1 {
+  letter-spacing: -0.05em;
+  font-size: clamp(2.75rem, 8vw, 5.25rem);
+  line-height: 1.02;
+}
+
+.subtitle {
+  color: #496073;
+  max-width: 36rem;
+}
+
+.eyebrow {
+  color: var(--story-accent);
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+}
+
+.scorecard,
+.threads {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr));
+  gap: 0.85rem;
+  margin: 1.75rem 0;
+}
+
+.metric,
+.thread {
+  border: 1px solid var(--story-border);
+  border-radius: 0.65rem;
+  padding: 1rem;
+}
+
+.metric {
+  background: #f0f8f6;
+}
+
+.metric strong {
+  color: var(--story-accent);
+  font-size: clamp(1.5rem, 4vw, 2.3rem);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+}
+
+.metric p,
+.thread p {
+  margin-bottom: 0;
+}
+
+.thread h3 {
+  border: 0;
+  font-size: 1.15rem;
+  margin-top: 0;
+}
+
+.quarto-figure img {
+  width: 100%;
+}

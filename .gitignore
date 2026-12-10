@@ -16,3 +16,8 @@ __pycache__/
 
 # Local design notes, trial reports, and reference evidence.
 /docs/
+
+# Generated Quarto site and preview state.
+/site/.quarto/
+/site/_site/
+/site/figures/789768-throughput.svg

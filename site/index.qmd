@@ -1,0 +1,64 @@
+---
+title: "From Mid-4B to Chonk"
+subtitle: "Getting native FP8 training to work on 64 AMD MI300As"
+description: "An engineering retrospective in progress, with a measured Chonk throughput window on 64 MI300As."
+---
+
+::: {.eyebrow}
+Engineering retrospective · December 2026
+:::
+
+The first milestones came from reproducing Imanol’s Mid-4B tests.
+They gave us a working starting point and optimizations worth investigating, but Chonk’s deeper pipeline, different expert parallelism, and memory demands called for a benchmark of its own.
+
+::: {.scorecard}
+::: {.metric}
+**1,670.85**
+
+tokens/s/GPU across updates 11–26
+:::
+
+::: {.metric}
+**64**
+
+MI300As across 16 nodes
+:::
+
+::: {.metric}
+**156.89 s**
+
+mean update time in the same window
+:::
+:::
+
+## The measured window
+
+The best verified AMD window so far used normal routing, a warm compiler cache, and stock batched pipeline communication.
+The run stopped after update 26: the planned 45–60 window and a second matched repetition are still missing.
+The first two points reflect startup; Megatron’s update-2 point is the cumulative rate through update 2.
+
+![Warm Chonk throughput per GPU in job 789768. Updates 11–26 are highlighted; there is no trace beyond update 26.](figures/789768-throughput.svg){fig-alt="Throughput rises from about 500 tokens per second per GPU at update 1 to about 1,670 by update 3, then stays around that rate through update 26. No updates after 26 were measured."}
+
+[Download the plotted samples](data/789768-throughput.csv) · [Read the experiment record](https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md)
+
+## Three threads of the story
+
+::: {.threads}
+::: {.thread}
+### Images
+
+Build AMD and GH200 images from explicit pins, while keeping the platform-specific networking and GPU builds separate.
+:::
+
+::: {.thread}
+### Megatron
+
+Get a full native-FP8 update to fit, then distinguish proven gains from changes that pass transport checks but fail training parity.
+:::
+
+::: {.thread}
+### Launcher
+
+Freeze source, image, and runtime inputs so that a successful job can be traced to what each rank actually ran.
+:::
+:::

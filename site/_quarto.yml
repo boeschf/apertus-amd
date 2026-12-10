@@ -1,0 +1,23 @@
+project:
+  type: website
+  output-dir: _site
+  render:
+    - index.qmd
+  pre-render: python3 scripts/render-throughput.py
+  resources:
+    - data/789768-throughput.csv
+
+website:
+  title: "Apertus on AMD"
+  repo-url: https://github.com/boeschf/apertus-amd
+  navbar:
+    right:
+      - icon: github
+        aria-label: GitHub repository
+        href: https://github.com/boeschf/apertus-amd
+
+format:
+  html:
+    theme: cosmo
+    css: styles.css
+    toc: false
