@@ -79,7 +79,9 @@ EAGER_PERFORMANCE = "chonk-native-fnuz-eager-performance-i910bfcf936d3"
 EAGER_PERFORMANCE_FC1_OFF = "chonk-native-fnuz-eager-performance-fc1-off-i910bfcf936d3"
 EAGER_PERFORMANCE_PROFILES = (EAGER_PERFORMANCE, EAGER_PERFORMANCE_FC1_OFF)
 FC2_QUIET_PERF = "chonk-vpp2-fc2pad-quiet-perf-m804dfd1abd3c-i910bfcf936d3"
-PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES, FC2_QUIET_PERF)
+FC2_UNBATCHED = "chonk-vpp2-fc2pad-unbatched-m804dfd1abd3c-i910bfcf936d3"
+FC2_QUIET_PROFILES = (FC2_QUIET_PERF, FC2_UNBATCHED)
+PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES, *FC2_QUIET_PROFILES)
 EAGER_ROCPROF = "chonk-pp-balance-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 BATCHED_P2P_ROCPROF = "chonk-pp-balance-batched-p2p-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 VPP4_FIT = "chonk-vpp4-batched-p2p-fit-m0aa4b4f0546b-i910bfcf936d3"
@@ -237,6 +239,8 @@ EAGER_PERFORMANCE_STEPS = 60
 EAGER_PERFORMANCE_TIMEOUT = 41_400
 EAGER_PERFORMANCE_TIME = "12:00:00"
 PERFORMANCE_WINDOWS = ((11, 26), (45, 60))
+FC2_UNBATCHED_TIME = "03:00:00"
+FC2_UNBATCHED_TIMEOUT = 10_200
 UPDATE2_EAGER_FLAG = "--eager-nccl-init"
 UPDATE2_EAGER_SOURCE = "0aa4b4f0546bbc7e3231681772ae43871ac6a9dd"
 UPDATE2_EAGER_SNAPSHOT = (
@@ -832,6 +836,8 @@ def timing_child_timeout(name):
         return VPP4_TIMEOUT
     if name in (*ROCPROF_PROFILES, *VPP2_FITS):
         return PROFILE_TIMEOUT
+    if name == FC2_UNBATCHED:
+        return FC2_UNBATCHED_TIMEOUT
     if name in PERFORMANCE_PROFILES:
         return EAGER_PERFORMANCE_TIMEOUT
     return 2700
@@ -881,6 +887,10 @@ def prewarm_ck(output, rank, emit):
         emit("ck_prewarm_build_exit", **record)
     handoffs = wait(ready, session, timeout)
     verify_ck_handoffs(handoffs)
+    if settings["experiment"] == FC2_UNBATCHED:
+        # The ordered node receipts from job 789768 and block placement pin each PP rank's host.
+        if [row["hostname"].split(".", 1)[0] for row in handoffs] != FC2_PAD_REPRO_HOSTS.split(","):
+            raise ValueError("unbatched screen rank placement differs from job 789768")
     own = handoffs[node]
     if own["hostname"] != socket.gethostname():
         raise ValueError("CK source is not on this rank's node")
@@ -4378,11 +4388,21 @@ def fc2_quiet_performance_profile(frozen):
     def digest(value):
         return sha256_bytes(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
+    name = frozen["experiment"]
+    unbatched = name == FC2_UNBATCHED
+    args = frozen["args"].copy()
+    if unbatched:
+        if BATCHED_P2P_FLAG in args or option(args, "--train-iters") != str(PERFORMANCE_WINDOWS[0][1]):
+            raise ValueError("unbatched FC2 screen requires stock overlap and exactly 26 updates")
+        # Recover the control's argv exactly, including option order.
+        args[args.index("--train-iters") + 1] = str(EAGER_PERFORMANCE_STEPS)
+        args.append(BATCHED_P2P_FLAG)
     resources = dict(nodes=16, gpus_per_node=4, cpus_per_node=192, cpus_per_task=48, memory_gb=0,
                      account="csstaff", partition="mi300", reservation="cscs", nodelist=FC2_PAD_REPRO_HOSTS,
-                     time=EAGER_PERFORMANCE_TIME, cpu_bind="map_ldom:0,1,2,3", mem_bind="local",
+                     time=FC2_UNBATCHED_TIME if unbatched else EAGER_PERFORMANCE_TIME,
+                     cpu_bind="map_ldom:0,1,2,3", mem_bind="local",
                      distribution="block:block", mpi="pmix", network="disable_rdzv_get", uenv_passthrough="ignore")
-    procedure = dict(kind="cache_probe", timeout=EAGER_PERFORMANCE_TIMEOUT, gpu_identity_timeout=600,
+    procedure = dict(kind="cache_probe", timeout=timing_child_timeout(name), gpu_identity_timeout=600,
                      validation="../validation/chonk_fnuz_oom.py", auxiliary_source=KDA_RELEASE)
     snapshot = tuple(frozen["source_snapshot"][k] for k in ("tree", "sha256", "manifest_sha256"))
     if (frozen["resources"] != resources or frozen["launch"] != {"submit": True, "job_id": None}
@@ -4395,7 +4415,7 @@ def fc2_quiet_performance_profile(frozen):
             or frozen["entrypoint"] != "pretrain_gpt.py"
             or frozen["prepare"] != [["make", "-C", "megatron/core/datasets"]]
             or {"legacy_cache_inputs_sha256", "execution_environment"} & frozen.keys()
-            or digest(frozen["args"]) != FC2_QUIET_ARGS or digest(frozen["environment"]) != FC2_QUIET_ENV
+            or digest(args) != FC2_QUIET_ARGS or digest(frozen["environment"]) != FC2_QUIET_ENV
             or experiment_inputs.identity_digest(frozen) != FC2_QUIET_EXECUTION_PIN):
         raise ValueError("unexpected quiet FC2 performance inputs")
     return True
@@ -4404,7 +4424,7 @@ def fc2_quiet_performance_profile(frozen):
 def timing_screen_profile(frozen):
     """Pin the accepted one-update workload except for timing-only settings and length."""
     name = frozen.get("experiment")
-    if name == FC2_QUIET_PERF:
+    if name in FC2_QUIET_PROFILES:
         return fc2_quiet_performance_profile(frozen)
     if name not in (TIMING_SCREEN, TIMING_CACHE_SEED, TIMING_CACHE_WARM, *EAGER_PERFORMANCE_PROFILES,
                     *UPDATE2_DIAGNOSTICS, *WARM_LAYOUT_PROFILES):
@@ -5405,7 +5425,7 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
     eager = frozen["experiment"] in (*WARM_LAYOUT_PROFILES, *EAGER_TRAINING_PROFILES)
     manifest = (FC2_PAD_SNAPSHOT[2] if frozen["experiment"] in FC2_PAD_PROFILES
                 else UPDATE2_EAGER_SNAPSHOT[2] if eager else POST_COMBINE_MANIFEST)
-    if frozen["experiment"] in (VPP2_FC2_PAD_REPRO, FC2_QUIET_PERF):
+    if frozen["experiment"] in (VPP2_FC2_PAD_REPRO, *FC2_QUIET_PROFILES):
         manifest = frozen["source_snapshot"]["manifest_sha256"]  # timing_screen_profile pinned this value.
     rank = int(os.environ["RANK"])
     execution_env = experiment_inputs.declared_execution_environment(frozen) | experiment_inputs.gemm_environment(
@@ -5414,7 +5434,7 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
     if (argv != frozen["args"] or entrypoint != frozen["entrypoint"]
             or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
             or (eager and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
-            or (frozen["experiment"] == FC2_QUIET_PERF and "TORCH_LOGS" in os.environ)
+            or (frozen["experiment"] in FC2_QUIET_PROFILES and "TORCH_LOGS" in os.environ)
             or int(os.environ["WORLD_SIZE"]) != WORLD
             or sha256(Path("/apertus/source/manifest.json")) != manifest):
         raise ValueError("live and frozen timing screen inputs disagree")
@@ -5572,16 +5592,18 @@ def timing_screen_samples(text, steps=TIMING_SCREEN_STEPS):
     return rows
 
 
-def performance_windows(rows):
-    """Summarize the two preselected windows without removing slow updates."""
-    if [row["update"] for row in rows] != list(range(1, EAGER_PERFORMANCE_STEPS + 1)):
-        raise ValueError("performance windows require all 60 samples in order")
+def performance_windows(rows, *, early_only=False):
+    """Summarize the planned windows without removing slow updates."""
+    windows = PERFORMANCE_WINDOWS[:1] if early_only else PERFORMANCE_WINDOWS
+    steps = windows[-1][1]
+    if [row["update"] for row in rows] != list(range(1, steps + 1)):
+        raise ValueError(f"performance windows require all {steps} samples in order")
 
     def summarize(values):
         return dict(min=min(values), max=max(values), median=median(values), mean=mean(values))
 
     result = {}
-    for first, last in PERFORMANCE_WINDOWS:
+    for first, last in windows:
         window = rows[first - 1:last]
         seconds = [row["seconds"] for row in window]
         rates = [row["tokens_per_second_per_gpu"] for row in window]
@@ -5599,9 +5621,12 @@ def check_timing_screen(run):
     steps = int(option(frozen["args"], "--train-iters"))
     generation = frozen["cache"].get("generation")
     diagnostic = frozen["experiment"] in UPDATE2_DIAGNOSTICS
-    quiet_fc2 = frozen["experiment"] == FC2_QUIET_PERF
+    quiet_fc2 = frozen["experiment"] in FC2_QUIET_PROFILES
+    unbatched = frozen["experiment"] == FC2_UNBATCHED
     performance = frozen["experiment"] in PERFORMANCE_PROFILES
-    if performance:
+    if unbatched:
+        scope = "unbatched FC2 result for updates 11–26 against job 789768; not parity or throughput qualification"
+    elif performance:
         scope = "first unprofiled 60-update warm measurement; repeat required for qualification"
     elif frozen["experiment"] == UPDATE2_EAGER_SEED:
         scope = "one-update cold eager cache seed; not warm reuse"
@@ -5660,11 +5685,12 @@ def check_timing_screen(run):
         if sha256(run / "auxiliary.py") != KDA_RELEASE["sha256"]:
             raise ValueError("retained KDA module bytes changed")
         if frozen["experiment"] in (*WARM_LAYOUT_PROFILES, *EAGER_TRAINING_PROFILES):
-            eager_logged = "> requesting eager NCCL initialization with a bound GPU" in (
-                output / "rank-0.log"
-            ).read_text(errors="replace")
+            rank0_log = (output / "rank-0.log").read_text(errors="replace")
+            eager_logged = "> requesting eager NCCL initialization with a bound GPU" in rank0_log
             if eager_logged != (frozen["experiment"] not in LAZY_NCCL_PROFILES):
                 raise ValueError("eager NCCL startup evidence does not match the profile")
+            if unbatched and re.findall(r"(?m)^\s*overlap_p2p_comm\s+\.+\s+(\S+)\s*$", rank0_log) != ["True"]:
+                raise ValueError("unbatched FC2 run did not report stock pipeline overlap")
             if any(not (output / f"buddyinfo-{rank}.txt").stat().st_size for rank in range(0, WORLD, 4)):
                 raise ValueError("missing node startup telemetry")
         hydrated = []
@@ -5722,7 +5748,7 @@ def check_timing_screen(run):
             result["cache_hydration"] = dict(hydrated[0], ranks=len(hydrated))
         rows = timing_screen_samples(text, steps)  # Megatron logs iterations on the last rank.
         if performance:
-            result["performance_windows"] = performance_windows(rows)
+            result["performance_windows"] = performance_windows(rows, early_only=unbatched)
         later = [row["seconds"] for row in rows[1:]]
         if frozen["experiment"] == VPP2_FC2_PAD_REPRO:
             result["comparison_777846"] = dict(cold_updates=rows[:2], settled_updates=rows[2:],

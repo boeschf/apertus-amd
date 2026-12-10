@@ -727,6 +727,12 @@ The corrected first repetition, job `789768`, left `TORCH_LOGS` unset and verifi
 The user cancelled it after update 26, having recorded the full 11–26 window: **1,670.85 tokens/s/GPU**, mean 156.89 s/update, median 156.86 s, and range 155.53–158.31 s.
 All 16 window samples were retained; updates 45–60 and a second repetition were not measured, and the 60-update validator did not run.
 
+The [stock unbatched P2P screen](chonk-vpp2-fc2pad-unbatched-m804dfd1abd3c-i910bfcf936d3/experiment.toml) targeted update 26 on the same workload, warm generation, and ordered host placement without `--no-overlap-p2p-communication`.
+That selects individual sends and receives and enables pipeline overlap; it does not isolate batching.
+Job `790184` completed seven finite, unskipped updates before Slurm reported two OOM kills and marked tasks 44–47 on `nid002964` out of memory.
+The [failure record and partial samples](../artifacts/investigations/chonk-async-p2p/UNBATCHED-789768.md#outcome) show 3.20% longer update time across updates 3–7 than `789768`, but no samples in the planned 11–26 window.
+The batched policy remains in place; the candidate did not qualify and was not retried.
+
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.
 It is guarded against relaunch and cannot establish full Chonk fit.

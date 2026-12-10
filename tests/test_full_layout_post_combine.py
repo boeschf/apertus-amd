@@ -417,6 +417,18 @@ def test_performance_windows_keep_both_endpoints_and_slow_samples():
         V["performance_windows"](rows[:-1])
 
 
+def test_early_performance_window_requires_all_26_samples_and_keeps_slow_last_update():
+    rows = [dict(update=i, seconds=(300 if i == 26 else 150), tokens_per_second_per_gpu=(850 if i == 26 else 1700))
+            for i in range(1, 27)]
+    windows = V["performance_windows"](rows, early_only=True)
+    assert list(windows) == ["11-26"]
+    result = windows["11-26"]
+    assert result["updates"] == 16 and result["seconds_per_update"]["max"] == 300
+    assert result["aggregate_tokens_per_second_per_gpu"] == 16 * 262144 / (15 * 150 + 300)
+    with pytest.raises(ValueError, match="all 26 samples"):
+        V["performance_windows"](rows[:-1], early_only=True)
+
+
 @pytest.mark.parametrize("failure", [None, "skip", "save", "exit", "rerun", "discard", "load"])
 def test_timing_counter_does_not_read_loss_or_change_update_result(failure):
     rerun = SimpleNamespace(rerun_count=0, discarded_batches=0)

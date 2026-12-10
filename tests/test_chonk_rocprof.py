@@ -871,3 +871,30 @@ def test_quiet_fc2_perf_is_pinned_read_only_without_training_diagnostics(tmp_pat
         mutate(changed)
         with pytest.raises(ValueError, match="unexpected quiet FC2 performance inputs"):
             V["timing_screen_profile"](changed)
+
+
+def test_unbatched_fc2_matches_quiet_batched_control_and_restores_the_same_cache(tmp_path):
+    common = dict(site=ROOT / "config.toml", submit=True, cache_image=True, nodelist=V["FC2_PAD_REPRO_HOSTS"],
+                  reservation="cscs", cpus_per_task=48, cpu_bind="map_ldom:0,1,2,3",
+                  cache_mode="warm", cache_generation=V["FC2_QUIET_GENERATION"])
+    control = resolve(ROOT / "experiments" / V["FC2_QUIET_PERF"], time=V["EAGER_PERFORMANCE_TIME"], **common)
+    candidate = resolve(ROOT / "experiments" / V["FC2_UNBATCHED"], time=V["FC2_UNBATCHED_TIME"], **common)
+    control["source_snapshot"] = candidate["source_snapshot"] = dict(
+        _snapshot(V["VPP2_FC2_PAD"]), directory=str(tmp_path / "source"))
+    assert V["timing_screen_profile"](control) and V["timing_screen_profile"](candidate)
+    args = control["args"].copy()
+    args.remove(V["BATCHED_P2P_FLAG"])
+    args[args.index("--train-iters") + 1] = "26"
+    assert candidate["args"] == args
+    target = "gfx942:sramecc+:xnack-"
+    assert runtime.compiler_cache_descriptor(candidate, target) == runtime.compiler_cache_descriptor(control, target)
+    assert candidate["cache"] == control["cache"]
+    assert ":/apertus/cache:ro" in edf(candidate, tmp_path)
+    assert V["timing_child_timeout"](V["FC2_UNBATCHED"]) == 10200
+    for flag in (V["BATCHED_P2P_FLAG"], "--async-batched-p2p", "--profile"):
+        changed = deepcopy(candidate)
+        changed["args"].append(flag)
+        with pytest.raises(ValueError, match="unbatched FC2|unexpected quiet FC2"):
+            V["timing_screen_profile"](changed)
+    with pytest.raises(ValueError, match="unexpected quiet FC2"):
+        V["timing_screen_profile"](dict(candidate, cache=dict(candidate["cache"], mode="cold")))
