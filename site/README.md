@@ -9,20 +9,33 @@ The second row is the cumulative mean through update 2, as printed by Megatron.
 The 11–26 aggregate is computed from the total tokens and the sum of elapsed update times, not the arithmetic mean of per-update rates.
 No data exist for updates 27–60 of this run.
 
-## Editing the retrospective
+## Edit the case history
 
-Add selected milestones to `index.qmd` in phase order, keeping the Images, Megatron, and Launcher cards in that reading order.
-Link to tracked or upstream evidence when possible; the site must still render without ignored `artifacts/`.
-Use the [experiment ledger](../experiments/EXPERIMENTS.md), [measurement policy](../experiments/PERFORMANCE.md), and optimization backlog (`experiments/CHONK-OPTIMIZATIONS.md`) when refreshing the story.
-Label component checks, historical references, standalone timing, matched comparisons, and promotion separately.
+Add selected cases to `index.qmd` in phase order.
+Keep Images, Megatron, and Launcher in that reading order.
+Put the cue, check, and result in the visible card.
+Use `details` with a specific `summary` for additional checks.
+Link to tracked recipes or upstream evidence.
+The site must render without the ignored `artifacts/` directory.
 
-Some results in the draft were cross-checked against local records not shipped on Pages:
+Use [ASD-STE100 guidance](https://www.asd-ste100.org/about_STE.html#article07-3g) as a writing aid.
+Use short active sentences and give one instruction per sentence.
+Use the same term for the same item.
+Keep exact technical names, flags, paths, and measured values.
+This site does not claim formal compliance.
+
+Use the [experiment ledger](../experiments/EXPERIMENTS.md), [measurement policy](../experiments/PERFORMANCE.md), and [optimization backlog](../experiments/CHONK-OPTIMIZATIONS.md).
+Distinguish component checks, standalone timings, matched comparisons, and promotion.
+
+Pages does not include these local evidence files:
 
 | Claim | Local evidence |
 |---|---|
 | Imanol’s reference and the Mid-4B cold/warm pair | `artifacts/investigations/compilation-performance/{REFERENCE-COMPARISON,FINAL-SUMMARY}.md` |
+| Stock unbatched and async-batched P2P | `artifacts/investigations/chonk-async-p2p/{UNBATCHED-789768,EP16-PARITY-776922-777069}.md` |
 | Standalone `801165` and failed image parity | `artifacts/investigations/chonk-primus268-image-ab/README.md` and the linked `output/checks.json` and `image-parity-801030-vs-801047.json` |
-| EP16 `806002` launch sizing | `artifacts/primus268-qualification/runs/chonk-uccl-ep16-sms-primus268/20261214T140631Z-51874030/ep-tuning-verification.json` |
+| Standalone layout screen `805957` | `artifacts/primus268-qualification/runs/chonk-vpp2-layer37-warm26-primus268/20261214T132154Z-195044c9/output/checks.json` |
+| EP16 `806002` launch sizing and `806007` chunk screen | `ep-tuning-verification.json` in each run linked from the experiment ledger |
 
 ## Pages setup
 

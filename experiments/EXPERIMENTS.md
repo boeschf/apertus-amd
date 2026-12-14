@@ -764,10 +764,12 @@ The [Chonk optimization backlog](CHONK-OPTIMIZATIONS.md) takes the completed war
 Its first investigation [re-analyzes RMSNorm dispatches](CHONK-OPTIMIZATIONS.md#1-width-3584-rmsnorm) from the older Primus-based image 910 and folds the follow-up into the stage/EP profile.
 The [layer-37 warm screen](chonk-vpp2-layer37-warm26-primus268/experiment.toml) moves layer 37 into PP2's second chunk on the historical forced-balanced VPP2 placement, keeping the head on PP3.
 Per user direction this is a direct, unprofiled 26-update screen against the verified Primus warm cache with fixed-seed forced-balanced routing, not a layout-only comparison against normal-routing `801165`.
-Report all updates and summarize **11–26** only; a same-stack forced-balanced control would be needed to attribute any difference to the layout.
 The user approved the [frozen launch](../artifacts/primus268-qualification/runs/chonk-vpp2-layer37-warm26-primus268/20261214T132154Z-195044c9/review.json), submitted once as job `805957` on the clear pinned hosts at 13:23 UTC on 2026-12-14.
+Job `805957` completed at 14:34 UTC with all 26 finite, unskipped updates, 64 rank and exact warm-cache receipts, 16 passed CK prewarms, and 16 completed node cleanups.
+The [verified samples](../artifacts/primus268-qualification/runs/chonk-vpp2-layer37-warm26-primus268/20261214T132154Z-195044c9/output/checks.json) retain all updates; the declared **11–26** window averaged **1,873.87 tokens/s/GPU** (**139.894 s/update**, range **139.487–140.160 s**).
+This standalone result is not a matched layout speedup, a 60-update qualification, or a parity result.
 The [forced-balanced `801165` layout control](chonk-vpp2-801165-layout-forced-warm26-primus268/experiment.toml) changes only the layout argument from job `805957`, restoring the exact `8/11/12/11` placement from `801165`.
-The [control plan](../artifacts/primus268-qualification/runs/chonk-vpp2-801165-layout-forced-warm26-primus268/20261214T135239Z-ac5e45cf/review.json) is frozen for a sequential warm comparison over updates **11–26**; submission requires exact approval and clear pinned hosts.
+The approved [control](../artifacts/primus268-qualification/runs/chonk-vpp2-801165-layout-forced-warm26-primus268/20261214T135239Z-ac5e45cf/review.json) started as Slurm `806022` at 14:42 UTC on 2026-12-14 for a sequential warm comparison over updates **11–26**.
 
 #### UCCL EP16 runtime tuning
 
@@ -801,6 +803,8 @@ Slurm `806007` completed on 2026-12-14 at 14:22 UTC, and the [verifier](../artif
 No chunk override beat the faster default bracket, even before applying the **0.043 ms** drift margin.
 The two default-tuple medians averaged **22.176 ms**, within **0.32%** of the Stage 1 24-SM result.
 Keep the stock tuples; 24 SMs is the only component-screen candidate for a matched Chonk comparison against stock 20 SMs under training overlap.
+Use whichever layout has the higher verified **11–26** throughput in `805957` versus `806022`; reuse that run as the stock control and change only `--moe-deepep-num-sms` to `24`.
+Freeze the exact follow-up on the same 16 hosts and request a separate approval after the layout comparison passes.
 No training throughput result or production change follows from these screens alone.
 
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.

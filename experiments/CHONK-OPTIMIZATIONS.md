@@ -106,7 +106,7 @@ The physical totals become `10/10/12/10`; making the same move from the `801165`
 Test just this boundary move only if the head-bearing chunk repeatedly delays other stages, layer 37 contributes exposed work rather than mostly waiting, and PP2 has time and memory headroom for a seven-layer chunk.
 If PP3 is mainly waiting on UCCL or the head alone sets the pace, optimize that path instead of moving layers.
 
-**Benchmark in progress:** Job `805957` is the direct forced-balanced screen of `10/10/12/10`.
+**Screen complete:** Job `805957` ran the direct forced-balanced screen of `10/10/12/10` with all 26 finite, unskipped updates and averaged **1,873.87 tokens/s/GPU** (**139.894 s/update**) over **11–26**.
 The [next 26-update control](chonk-vpp2-801165-layout-forced-warm26-primus268/experiment.toml) holds its forced-balanced workload fixed and restores the exact `801165` layout (`8/11/12/11`).
 That control isolates the **overall layout** difference, not layer 37 alone, because the two layouts also assign different layers to PP0 and PP1.
 

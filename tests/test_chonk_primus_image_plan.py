@@ -122,20 +122,21 @@ def test_layer37_screen_pins_layout_routing_and_warm_cache():
     assert list(V["performance_windows"](rows, early_only=True)) == ["11-26"]
 
 
-def test_forced_801165_control_matches_layer37_screen_except_layout():
-    def resolve_arm(name):
-        result = resolve(ROOT / "experiments" / name, site=ROOT / "config.toml", submit=True,
-                         reservation="cscs", nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True,
-                         cpus_per_task=48, cpu_bind="map_ldom:0,1,2,3", time="03:00:00",
-                         cache_mode="warm", cache_generation=V["FC2_PRIMUS_GENERATION"])
-        result["source_snapshot"] = dict(zip(
-            ("tree", "sha256", "manifest_sha256"), V["FC2_SIGNED_SNAPSHOT"], strict=True
-        ))
-        assert V["timing_screen_profile"](result)
-        return result
+def resolve_forced_arm(name):
+    result = resolve(ROOT / "experiments" / name, site=ROOT / "config.toml", submit=True,
+                     reservation="cscs", nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True,
+                     cpus_per_task=48, cpu_bind="map_ldom:0,1,2,3", time="03:00:00",
+                     cache_mode="warm", cache_generation=V["FC2_PRIMUS_GENERATION"])
+    result["source_snapshot"] = dict(zip(
+        ("tree", "sha256", "manifest_sha256"), V["FC2_SIGNED_SNAPSHOT"], strict=True
+    ))
+    assert V["timing_screen_profile"](result)
+    return result
 
-    control = resolve_arm(V["FC2_PRIMUS_FORCED_CONTROL"])
-    candidate = resolve_arm(V["FC2_PRIMUS_LAYER37"])
+
+def test_forced_801165_control_matches_layer37_screen_except_layout():
+    control = resolve_forced_arm(V["FC2_PRIMUS_FORCED_CONTROL"])
+    candidate = resolve_forced_arm(V["FC2_PRIMUS_LAYER37"])
     historical_args = tomllib.loads((NEW / "experiment.toml").read_text())["args"]
     index = control["args"].index("--pipeline-model-parallel-layout") + 1
     assert control["args"][index] == historical_args[historical_args.index("--pipeline-model-parallel-layout") + 1]
@@ -145,6 +146,24 @@ def test_forced_801165_control_matches_layer37_screen_except_layout():
     assert control["args"] == candidate["args"]
     with pytest.raises(ValueError, match="unexpected quiet FC2"):
         V["timing_screen_profile"](control)
+
+
+@pytest.mark.parametrize("stock", [V["FC2_PRIMUS_LAYER37"], V["FC2_PRIMUS_FORCED_CONTROL"]])
+def test_ep24_keeps_verified_layout_and_warm_cache(stock):
+    baseline = resolve_forced_arm(stock)
+    args = baseline["args"] + ["--moe-deepep-num-sms", "24"]
+    tuned = dict(baseline, experiment=V["FC2_PRIMUS_EP24"], args=args)
+    assert V["timing_screen_profile"](tuned)
+    assert runtime.compiler_cache_descriptor(tuned, "gfx942:sramecc+:xnack-") == (
+        runtime.compiler_cache_descriptor(baseline, "gfx942:sramecc+:xnack-")
+    )
+    for wrong_args in (baseline["args"], args[:-1] + ["20"], args + args[-2:],
+                       [arg for arg in args if arg != "--moe-router-force-load-balancing"]):
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](dict(tuned, args=wrong_args))
+    for key in V["UCCL_EP_TUPLE_OVERRIDES"]:
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](dict(tuned, environment=dict(tuned["environment"], **{key: "24,4,288,12,128"})))
 
 
 def test_image_parity_requires_final_identity_and_each_incremental_sample(tmp_path):

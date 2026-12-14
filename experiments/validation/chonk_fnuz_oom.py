@@ -84,7 +84,10 @@ FC2_PRIMUS_PERF = "chonk-vpp2-fc2pad-quiet-perf-m07e5bd2a4001-ic6430be1510f"
 FC2_PRIMUS_SEED = "chonk-vpp2-fc2pad-perf-seed-m07e5bd2a4001-ic6430be1510f"
 FC2_PRIMUS_LAYER37 = "chonk-vpp2-layer37-warm26-primus268"
 FC2_PRIMUS_FORCED_CONTROL = "chonk-vpp2-801165-layout-forced-warm26-primus268"
-FC2_PRIMUS_FORCED_PROFILES = (FC2_PRIMUS_LAYER37, FC2_PRIMUS_FORCED_CONTROL)
+FC2_PRIMUS_EP24 = "chonk-vpp2-uccl-ep24-warm26-primus268"
+FC2_PRIMUS_EP24_FLAGS = ("--moe-deepep-num-sms", "24")
+UCCL_EP_TUPLE_OVERRIDES = ("UCCL_EP_DISPATCH_CONFIG", "UCCL_EP_COMBINE_CONFIG")
+FC2_PRIMUS_FORCED_PROFILES = (FC2_PRIMUS_LAYER37, FC2_PRIMUS_FORCED_CONTROL, FC2_PRIMUS_EP24)
 FC2_PRIMUS_PROFILES = (FC2_PRIMUS_SEED, FC2_PRIMUS_PERF, *FC2_PRIMUS_FORCED_PROFILES)
 FC2_PRIMUS_GENERATION = "fa21471d9cc70515d25075b92b4f82022629e77336ff15c2c8c6f2296dd9fbae"
 FC2_PRIMUS_PAYLOAD = "b1b93d3b40758bdfb50c861186f4c464e5a2c9f86f65312c353981e6307e60d6"
@@ -4434,14 +4437,21 @@ def fc2_quiet_performance_profile(frozen):
     name = frozen["experiment"]
     unbatched = name == FC2_UNBATCHED
     forced = name in FC2_PRIMUS_FORCED_PROFILES
-    args_digest = {FC2_PRIMUS_LAYER37: FC2_PRIMUS_LAYER37_ARGS,
-                   FC2_PRIMUS_FORCED_CONTROL: FC2_PRIMUS_FORCED_CONTROL_ARGS}.get(name, FC2_QUIET_ARGS)
+    args_digests = {
+        FC2_PRIMUS_LAYER37: (FC2_PRIMUS_LAYER37_ARGS,),
+        FC2_PRIMUS_FORCED_CONTROL: (FC2_PRIMUS_FORCED_CONTROL_ARGS,),
+        FC2_PRIMUS_EP24: (FC2_PRIMUS_LAYER37_ARGS, FC2_PRIMUS_FORCED_CONTROL_ARGS),
+    }.get(name, (FC2_QUIET_ARGS,))
     stream_wait = name in FC2_STREAM_WAIT_PROFILES
     image_parity = name == FC2_IMAGE_PARITY
     primus = name in FC2_PRIMUS_PROFILES
     seed = name == FC2_PRIMUS_SEED
     cold = stream_wait or image_parity or seed
     args = frozen["args"].copy()
+    if name == FC2_PRIMUS_EP24:
+        if tuple(args[-2:]) != FC2_PRIMUS_EP24_FLAGS:
+            raise ValueError("24-SM Chonk screen requires the exact appended EP SM override")
+        del args[-2:]  # Everything left must match one of the two reviewed stock layouts.
     if unbatched:
         if BATCHED_P2P_FLAG in args or option(args, "--train-iters") != str(PERFORMANCE_WINDOWS[0][1]):
             raise ValueError("unbatched FC2 screen requires stock overlap and exactly 26 updates")
@@ -4487,7 +4497,7 @@ def fc2_quiet_performance_profile(frozen):
             or frozen["entrypoint"] != "pretrain_gpt.py"
             or frozen["prepare"] != [["make", "-C", "megatron/core/datasets"]]
             or {"legacy_cache_inputs_sha256", "execution_environment"} & frozen.keys()
-             or digest(args) != args_digest
+              or digest(args) not in args_digests
              or digest(frozen["environment"]) != FC2_QUIET_ENV
             or experiment_inputs.identity_digest(frozen) != FC2_QUIET_EXECUTION_PIN):
         raise ValueError("unexpected quiet FC2 performance inputs")
@@ -5837,6 +5847,7 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
             or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
             or ((eager or frozen["experiment"] in FC2_COLD_SCREENS) and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
             or (frozen["experiment"] in (*FC2_QUIET_PROFILES, *FC2_COLD_SCREENS) and "TORCH_LOGS" in os.environ)
+            or (frozen["experiment"] == FC2_PRIMUS_EP24 and any(k in os.environ for k in UCCL_EP_TUPLE_OVERRIDES))
             or int(os.environ["WORLD_SIZE"]) != WORLD
             or sha256(Path("/apertus/source/manifest.json")) != manifest):
         raise ValueError("live and frozen timing screen inputs disagree")
@@ -6061,6 +6072,8 @@ def check_timing_screen(run):
         scope = "four-update single-arm batched P2P stream-wait smoke; not parity or throughput"
     elif unbatched:
         scope = "unbatched FC2 result for updates 11–26 against job 789768; not parity or throughput qualification"
+    elif frozen["experiment"] == FC2_PRIMUS_EP24:
+        scope = "26-update forced-balanced UCCL EP24 arm; requires comparison to the same-layout stock run"
     elif forced:
         layout = "layer-37 candidate" if frozen["experiment"] == FC2_PRIMUS_LAYER37 else "801165 layout control"
         scope = f"26-update forced-balanced {layout}; not a parity or repeatability result"
@@ -6143,6 +6156,10 @@ def check_timing_screen(run):
                 r"(?m)^\s*moe_router_force_load_balancing\s+\.+\s+(\S+)\s*$", rank0_log
             ) != ["True"]:
                 raise ValueError("26-update screen did not report forced-balanced routing")
+            if frozen["experiment"] == FC2_PRIMUS_EP24 and re.findall(
+                r"(?m)^\s*moe_deepep_num_sms\s+\.+\s+(\S+)\s*$", rank0_log
+            ) != ["24"]:
+                raise ValueError("24-SM Chonk screen did not report the requested EP SM count")
             if any(not (output / f"buddyinfo-{rank}.txt").stat().st_size for rank in range(0, WORLD, 4)):
                 raise ValueError("missing node startup telemetry")
         hydrated = []

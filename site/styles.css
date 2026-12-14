@@ -23,12 +23,12 @@ main a:not(.anchorjs-link) {
   text-underline-offset: 0.16em;
 }
 
-main a:focus-visible {
+main :is(a, summary):focus-visible {
   outline: 2px solid var(--story-accent);
   outline-offset: 3px;
 }
 
-main :is(h2, h3)[id] {
+main :is(h2, h3, section)[id] {
   scroll-margin-top: 5rem;
 }
 
@@ -107,7 +107,8 @@ main :is(h2, h3)[id] {
   letter-spacing: -0.04em;
 }
 
-.jump-links ul {
+.jump-links ul,
+.case-index ul {
   display: flex;
   flex-wrap: wrap;
   gap: 0.45rem;
@@ -115,12 +116,18 @@ main :is(h2, h3)[id] {
   list-style: none;
 }
 
-.jump-links a {
+.jump-links a,
+.case-index a {
   display: inline-block;
   padding: 0.3rem 0.65rem;
   background: var(--story-surface);
   border: 1px solid var(--story-border);
   border-radius: 0.35rem;
+}
+
+.case-index a {
+  font-size: 0.9rem;
+  background: white;
 }
 
 .timeline {
@@ -217,6 +224,10 @@ main :is(h2, h3)[id] {
   font-size: 0.89rem;
 }
 
+.milestone .level4 > p:not(:last-child) {
+  margin-bottom: 0.65rem;
+}
+
 .intersection {
   margin-top: 0.7rem;
   padding: 0.7rem 1rem;
@@ -225,6 +236,38 @@ main :is(h2, h3)[id] {
   border-inline-start: 3px solid var(--story-border);
   border-radius: 0 0.45rem 0.45rem 0;
   font-size: 0.95rem;
+}
+
+.case-notes {
+  margin-top: 0.7rem;
+  border: 1px solid var(--story-border);
+  border-radius: 0.5rem;
+}
+
+.case-notes summary {
+  padding: 0.65rem 0.85rem;
+  color: var(--story-accent);
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.case-notes[open] summary {
+  border-bottom: 1px solid var(--story-border);
+  background: var(--story-surface);
+}
+
+.case-notes > ul {
+  margin: 0.75rem 0.85rem;
+  padding-inline-start: 1.25rem;
+}
+
+.case-notes li + li {
+  margin-top: 0.45rem;
+}
+
+.case-notes li code:not(.sourceCode) {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .throughput-windows table {
