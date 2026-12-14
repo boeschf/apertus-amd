@@ -14,36 +14,36 @@ It gave us a baseline for the AMD stack, but the target was a different workload
 The images, Megatron code, and Slurm launcher changed in parallel, first to fit a full-depth update and then to measure longer runs.
 
 ::: {.snapshot}
-**Matched layout comparison · Updates 11–26**
-
-Both jobs used 64 MI300As, a warm cache, fixed-seed forced-balanced routing, and stock 20-SM expert communication.
+**Chonk throughput · MI300A and the GH200 reference**
 
 ::: {.scorecard}
 ::: {.metric}
 **1,873.87**
 
-tokens/s/GPU · `10/10/12/10` · job `805957`
+tokens/s/GPU on MI300A · updates 11–26 · job `805957`
 :::
 
 ::: {.metric}
-**1,678.19**
+**~2,185**
 
-tokens/s/GPU · `8/11/12/11` · job `806022`
+tokens/s/GPU on GH200 · update 3 · job `5530059`
 :::
 
 ::: {.metric}
-**+11.66%**
+**~86%**
 
-higher throughput for `10/10/12/10`
+of the reported GH200 rate
 :::
 :::
 
-This pair measured the overall change in layout, not the effect of layer 37 alone.
+The GH200 result is a historical reference, not a matched hardware comparison.
+The layout, update window, FP8 format, and profiling setup differed.
 :::
 
 ::: {.jump-links role="navigation" aria-label="On this page"}
 - [Three-track timeline](#timeline)
 - [Throughput at updates 11–26](#throughput)
+- [GH200 reference](#gh200-reference)
 - [What the runs established](#open-gates)
 :::
 
@@ -296,7 +296,7 @@ Jobs `771614` and `771621` passed two updates with and without portable cache re
 The cold pass showed that the warm cache was not necessary.
 The two runs did not isolate the effect of eager RCCL.
 
-[Signed two-update diagnostic][eager-fit]
+[Two-update diagnostic][eager-fit]
 :::
 
 ::: {.milestone .launcher}
@@ -377,7 +377,7 @@ Separate profiles still showed waits between stages.
 We pinned GEMM table hashes and used `load-only` mode to avoid retuning during the run.
 Job `789757` verified warm restoration but failed in the CK prewarm worker with `TORCH_LOGS=""`.
 Job `789768` left `TORCH_LOGS` unset.
-It measured **1,670.85 tokens/s/GPU** over updates 11–26 on unsigned FC2 source.
+It measured **1,670.85 tokens/s/GPU** over updates 11–26 with FC2 padding.
 It stopped after update 26.
 
 [Runtime and table pins][runtime] · [Historical warm timing][quiet]
@@ -446,7 +446,7 @@ The image default stayed in place.
 
 #### Gradients differed before the first optimizer step
 
-Jobs `801030` and `801047` used the same signed Megatron `07e5bd2a4001…`, signed FLA override, and host order.
+Jobs `801030` and `801047` used the same Megatron revision `07e5bd2a4001…`, FLA override, and host order.
 Both completed four finite updates and matched all **31,088** sampled initialization tensors.
 Pre-clip FP32 main gradients already differed within tolerance at update 1.
 From update 2, **197 gradient** and **1,760 post-update weight** comparisons exceeded tolerance.
@@ -460,13 +460,13 @@ The pair did not isolate an optimizer or transport change.
 
 #### The standalone warm run reached 60 updates
 
-The signed source and refreshed image needed a compatible cache generation.
+The Megatron revision and refreshed image needed a compatible cache generation.
 Seed job `801155` supplied **3,355 files** per rank.
 Job `801165` verified private copies from the read-only generation on all 64 ranks.
 It completed **60 finite, unskipped updates** without cold fallback or cache publication.
 The timing run did not change the failed parity result.
 
-[Signed warm timing experiment][primus-timing]
+[Warm timing experiment][primus-timing]
 :::
 :::
 
@@ -524,7 +524,7 @@ The tests did not include concurrent matrix multiplications.
 The historical profile `777817` showed a **631 ms** median combined call on PP3 versus **425–444 ms** on PP0–PP2.
 We moved layer 37 to PP2 and left the language-model head on PP3.
 That changed the layer counts in `--pipeline-model-parallel-layout` from `10/10/11/11` to `10/10/12/10`.
-Signed job `805957` used a fixed seed and `--moe-router-force-load-balancing`.
+Job `805957` used a fixed seed and `--moe-router-force-load-balancing`.
 It completed **26 finite, unskipped updates** and measured **1,873.87 tokens/s/GPU** over 11–26.
 Job `806022` used the same settings with the `8/11/12/11` layout and measured **1,678.19 tokens/s/GPU** over the same window.
 The `10/10/12/10` layout gave **11.66% higher throughput** in this pair.
@@ -571,10 +571,10 @@ Each rate used the total tokens, elapsed time, and GPU count for updates 11–26
 ::: {.throughput-windows}
 | Run | Updates 11–26 |
 |---|---:|
-| `789768` · image 910 · unsigned · normal routing · stopped at 26 | 1,670.85 tokens/s/GPU (156.89 s/update) |
-| `801165` · refreshed image · signed · normal routing · 60 updates | 1,676.42 tokens/s/GPU (156.37 s/update) |
-| `805957` · refreshed image · signed · forced-balanced · layout `10/10/12/10` | 1,873.87 tokens/s/GPU (139.894 s/update) |
-| `806022` · refreshed image · signed · forced-balanced · layout `8/11/12/11` | 1,678.19 tokens/s/GPU (156.206 s/update) |
+| `789768` · image 910 · normal routing · stopped at 26 | 1,670.85 tokens/s/GPU (156.89 s/update) |
+| `801165` · refreshed image · normal routing · 60 updates | 1,676.42 tokens/s/GPU (156.37 s/update) |
+| `805957` · refreshed image · forced-balanced · layout `10/10/12/10` | 1,873.87 tokens/s/GPU (139.894 s/update) |
+| `806022` · refreshed image · forced-balanced · layout `8/11/12/11` | 1,678.19 tokens/s/GPU (156.206 s/update) |
 
 : Aggregate tokens/s/GPU and mean seconds per update for updates 11–26.
 :::
