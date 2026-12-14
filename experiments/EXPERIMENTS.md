@@ -767,9 +767,13 @@ Per user direction this is a direct, unprofiled 26-update screen against the ver
 The user approved the [frozen launch](../artifacts/primus268-qualification/runs/chonk-vpp2-layer37-warm26-primus268/20261214T132154Z-195044c9/review.json), submitted once as job `805957` on the clear pinned hosts at 13:23 UTC on 2026-12-14.
 Job `805957` completed at 14:34 UTC with all 26 finite, unskipped updates, 64 rank and exact warm-cache receipts, 16 passed CK prewarms, and 16 completed node cleanups.
 The [verified samples](../artifacts/primus268-qualification/runs/chonk-vpp2-layer37-warm26-primus268/20261214T132154Z-195044c9/output/checks.json) retain all updates; the declared **11–26** window averaged **1,873.87 tokens/s/GPU** (**139.894 s/update**, range **139.487–140.160 s**).
-This standalone result is not a matched layout speedup, a 60-update qualification, or a parity result.
+The `805957` measurement alone did not establish a layout speedup, a 60-update qualification, or parity.
 The [forced-balanced `801165` layout control](chonk-vpp2-801165-layout-forced-warm26-primus268/experiment.toml) changes only the layout argument from job `805957`, restoring the exact `8/11/12/11` placement from `801165`.
 The approved [control](../artifacts/primus268-qualification/runs/chonk-vpp2-801165-layout-forced-warm26-primus268/20261214T135239Z-ac5e45cf/review.json) started as Slurm `806022` at 14:42 UTC on 2026-12-14 for a sequential warm comparison over updates **11–26**.
+Job `806022` completed at 16:00 UTC with 26 finite, unskipped updates, 64 rank and exact warm-cache receipts, 16 passed CK prewarms, and 16 completed node cleanups.
+The [verified control samples](../artifacts/primus268-qualification/runs/chonk-vpp2-801165-layout-forced-warm26-primus268/20261214T135239Z-ac5e45cf/output/checks.json) averaged **1,678.19 tokens/s/GPU** (**156.206 s/update**) over **11–26**.
+The `10/10/12/10` layout delivered **11.66% higher throughput** and **10.44% less mean update time** than `8/11/12/11` in this matched forced-balanced screen.
+The pair isolates the overall placement, not layer 37 alone, and is not a repeated result or a change to defaults.
 
 #### UCCL EP16 runtime tuning
 
@@ -803,9 +807,9 @@ Slurm `806007` completed on 2026-12-14 at 14:22 UTC, and the [verifier](../artif
 No chunk override beat the faster default bracket, even before applying the **0.043 ms** drift margin.
 The two default-tuple medians averaged **22.176 ms**, within **0.32%** of the Stage 1 24-SM result.
 Keep the stock tuples; 24 SMs is the only component-screen candidate for a matched Chonk comparison against stock 20 SMs under training overlap.
-Use whichever layout has the higher verified **11–26** throughput in `805957` versus `806022`; reuse that run as the stock control and change only `--moe-deepep-num-sms` to `24`.
-Freeze the exact follow-up on the same 16 hosts and request a separate approval after the layout comparison passes.
-No training throughput result or production change follows from these screens alone.
+The [24-SM training recipe](chonk-vpp2-uccl-ep24-warm26-primus268/experiment.toml) uses the faster `10/10/12/10` placement and appends only `--moe-deepep-num-sms 24` to the workload from stock job `805957`.
+The separately approved [follow-up](../artifacts/primus268-qualification/runs/chonk-vpp2-uccl-ep24-warm26-primus268/20261214T160300Z-1102ee34/review.json) started as Slurm `806167` at 16:10 UTC on 2026-12-14 on the same 16 hosts.
+No UCCL training throughput result or production change follows from the component screens alone.
 
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.

@@ -166,6 +166,13 @@ def test_ep24_keeps_verified_layout_and_warm_cache(stock):
             V["timing_screen_profile"](dict(tuned, environment=dict(tuned["environment"], **{key: "24,4,288,12,128"})))
 
 
+def test_ep24_recipe_uses_the_measured_winning_layout():
+    baseline = resolve_forced_arm(V["FC2_PRIMUS_LAYER37"])
+    tuned = resolve_forced_arm(V["FC2_PRIMUS_EP24"])
+    assert tuned["args"] == [*baseline["args"], "--moe-deepep-num-sms", "24"]
+    assert all(baseline[k] == tuned[k] for k in baseline.keys() - {"args", "experiment", "validation"})
+
+
 def test_image_parity_requires_final_identity_and_each_incremental_sample(tmp_path):
     rank = 0
     hosts = V["FC2_PAD_REPRO_HOSTS"].split(",")

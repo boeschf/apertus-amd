@@ -14,6 +14,8 @@ No data exist for updates 27–60 of this run.
 `index.qmd` records what the project team tried, observed, and concluded.
 The timeline follows Images, Megatron, and Launcher in that order.
 The cards give the main result for each track.
+Performance strips identify the job, update window, routing, and type of comparison for selected training results.
+They do not combine component timings and training results into one trend.
 Expandable notes hold technical details for selected cases.
 The page does not prescribe a performance workflow or claim that the gains transfer to other workloads.
 
@@ -30,7 +32,7 @@ Pages does not include these local evidence files:
 | Imanol’s reference and the Mid-4B cold/warm pair | `artifacts/investigations/compilation-performance/{REFERENCE-COMPARISON,FINAL-SUMMARY}.md` |
 | Stock unbatched and async-batched P2P | `artifacts/investigations/chonk-async-p2p/{UNBATCHED-789768,EP16-PARITY-776922-777069}.md` |
 | Standalone `801165` and failed image parity | `artifacts/investigations/chonk-primus268-image-ab/README.md` and the linked `output/checks.json` and `image-parity-801030-vs-801047.json` |
-| Standalone layout screen `805957` | `artifacts/primus268-qualification/runs/chonk-vpp2-layer37-warm26-primus268/20261214T132154Z-195044c9/output/checks.json` |
+| Matched layout jobs `805957` and `806022` | `output/checks.json` in each run linked from the experiment ledger |
 | EP16 `806002` launch sizing and `806007` chunk screen | `ep-tuning-verification.json` in each run linked from the experiment ledger |
 
 ## Pages setup

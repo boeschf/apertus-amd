@@ -107,8 +107,10 @@ Test just this boundary move only if the head-bearing chunk repeatedly delays ot
 If PP3 is mainly waiting on UCCL or the head alone sets the pace, optimize that path instead of moving layers.
 
 **Screen complete:** Job `805957` ran the direct forced-balanced screen of `10/10/12/10` with all 26 finite, unskipped updates and averaged **1,873.87 tokens/s/GPU** (**139.894 s/update**) over **11–26**.
-The [next 26-update control](chonk-vpp2-801165-layout-forced-warm26-primus268/experiment.toml) holds its forced-balanced workload fixed and restores the exact `801165` layout (`8/11/12/11`).
-That control isolates the **overall layout** difference, not layer 37 alone, because the two layouts also assign different layers to PP0 and PP1.
+The [matched 26-update control](chonk-vpp2-801165-layout-forced-warm26-primus268/experiment.toml), `806022`, held the forced-balanced workload fixed and restored the exact `801165` layout (`8/11/12/11`).
+It averaged **1,678.19 tokens/s/GPU** (**156.206 s/update**) over **11–26**, making `10/10/12/10` **11.66% faster in throughput** in this pair.
+The pair isolates the **overall layout** difference, not layer 37 alone, because the two layouts also assign different layers to PP0 and PP1.
+The [24-SM follow-up](chonk-vpp2-uccl-ep24-warm26-primus268/experiment.toml) uses `10/10/12/10` and leaves both UCCL chunk tuples at default.
 
 ## 3. UCCL EP tuning knobs
 

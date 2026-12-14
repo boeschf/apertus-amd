@@ -14,39 +14,36 @@ It gave us a baseline for the AMD stack, but the target was a different workload
 The images, Megatron code, and Slurm launcher changed in parallel, first to fit a full-depth update and then to measure longer runs.
 
 ::: {.snapshot}
-**Standalone 60-update measurement · Job `801165`**
+**Matched layout comparison · Updates 11–26**
 
-Job `801165` used a warm cache and normal expert routing.
-It used stock batched pipeline transfers and no profiler.
+Both jobs used 64 MI300As, a warm cache, fixed-seed forced-balanced routing, and stock 20-SM expert communication.
 
 ::: {.scorecard}
 ::: {.metric}
-**64**
+**1,873.87**
 
-MI300As across 16 nodes
+tokens/s/GPU · `10/10/12/10` · job `805957`
 :::
 
 ::: {.metric}
-**1,676.42**
+**1,678.19**
 
-tokens/s/GPU · updates 11–26
+tokens/s/GPU · `8/11/12/11` · job `806022`
 :::
 
 ::: {.metric}
-**1,665.12**
+**+11.66%**
 
-tokens/s/GPU · updates 45–60
+higher throughput for `10/10/12/10`
 :::
 :::
 
-The refreshed image completed 60 updates.
-This was a **standalone measurement**, not a matched image speedup.
-A separate numerical comparison with image 910 failed.
+This pair measured the overall change in layout, not the effect of layer 37 alone.
 :::
 
 ::: {.jump-links role="navigation" aria-label="On this page"}
 - [Three-track timeline](#timeline)
-- [Throughput windows](#throughput)
+- [Throughput at updates 11–26](#throughput)
 - [What the runs established](#open-gates)
 :::
 
@@ -106,7 +103,7 @@ It remained a historical reference, not a matched timing control.
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### The warm cache shortened startup, not the later window
+#### The warm cache shortened startup, not updates 11–26
 
 Jobs `737258` and `737259` held source, image, and allocator settings fixed.
 Their first logged updates took **610 s** with `--cache-mode cold` and **397 s** with `--cache-mode warm`.
@@ -311,7 +308,7 @@ The prior cache generation belonged to a different source archive.
 Job `771588` published a compatible generation without checkpoint I/O.
 Job `771648` used `--cache-mode warm` with the exact `--cache-generation` and verified restoration on all ranks.
 It measured **363.62 tokens/s/GPU** over updates 11–26.
-The run stopped after update 26 and had no late window or repeat.
+The run stopped after update 26 and was not repeated.
 
 [December 1 warm baseline][eager-timing]
 :::
@@ -331,6 +328,14 @@ In a separate trial, `777345`, `NCCL_RUNTIME_CONNECT=1` did not enable lazy conn
 
 ### FC2 got faster, while stock pipeline batching stayed in place {#fc2-pipeline}
 
+::: {.phase-result}
+**Four-update reproduction**
+
+**1,747.16 tokens/s/GPU**
+
+Job `789668` · updates 3–4 · forced routing
+:::
+
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
@@ -339,33 +344,35 @@ In a separate trial, `777345`, `NCCL_RUNTIME_CONNECT=1` did not enable lazy conn
 
 The Daint run used image `d04ec8ab6bd1…` and the same batch and pipeline layout as its AMD profile reference.
 Hopper used E4M3FN and platform-specific memory settings.
-Job `5532525` completed four updates.
-Update 3 took **120.5 s**.
+Andrés’s PR #6 used GH200 job `5530059` as its reference: **119.9 s** for update 3, or about **2,185 tokens/s/GPU**.
+The separate GH200 job `5532525` completed four updates and measured **2,175 tokens/s/GPU** on update 3 (**120.5 s**).
 Nsight Systems covered all of update 4.
-This was a diagnostic run, not matched AMD-versus-NVIDIA throughput.
+These jobs did not measure an updates 11–26 window.
 
-[GH200 platform settings and timings][gh200-ledger]
+[GH200 runs in PR #5][gh200-pr] · [Andrés’s comparison in PR #6][fc2] · [GH200 platform settings][gh200-ledger]
 :::
 
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Padding changed the FC2 kernel
+#### Andrés’s FC2 padding avoided the slow kernel
 
 Transformer Engine selected a slow `te_kittens` kernel for FC2 input gradients at width 1,920.
 We zero-padded the internal width to **2,048**.
 Outputs, input gradients, and main gradients matched bitwise in the component check.
 At 4,096 tokens per expert, input-gradient time fell from **3.30 to 1.05 ms**.
-The settled updates in the four-update test went from about **152 to 150 s**.
+In Andrés’s PR #6, job `777846` took about **150 s per update** on updates 3–4, down from about 152 s before padding.
+Job `789668` reproduced this on the original 16 hosts at **150.39 s** and **149.69 s**, or **1,747.16 tokens/s/GPU** across those two updates.
+Both jobs used forced routing and stopped after update 4.
 Separate profiles still showed waits between stages.
 
-[FC2 and profile evidence][fc2]
+[Andrés’s PR #6][fc2] · [Four-update reproduction][padded-repro]
 :::
 
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### The warm run recorded a complete early window
+#### The warm run measured a longer window with normal routing
 
 We pinned GEMM table hashes and used `load-only` mode to avoid retuning during the run.
 Job `789757` verified warm restoration but failed in the CK prewarm worker with `TORCH_LOGS=""`.
@@ -409,6 +416,14 @@ The option did not pass numerical qualification.
 :::
 
 ### The refreshed image ran, but numerical parity failed {#image-parity}
+
+::: {.phase-result}
+**Standalone warm timing**
+
+**1,676.42 tokens/s/GPU**
+
+Job `801165` · updates 11–26 of 60 · normal routing
+:::
 
 ::: {.lanes}
 ::: {.milestone .images}
@@ -478,6 +493,14 @@ That result did not qualify the bundled stack or the full model.
 
 ### Layout and expert communication produced separate results {#layout-ep}
 
+::: {.phase-result}
+**Matched layout comparison**
+
+**1,873.87 tokens/s/GPU**
+
+Job `805957` · updates 11–26 · forced-balanced · **+11.66%** vs. `806022`
+:::
+
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
@@ -496,15 +519,17 @@ The tests did not include concurrent matrix multiplications.
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### One layout moved layer 37 and reached update 26
+#### The `10/10/12/10` layout had higher throughput
 
 The historical profile `777817` showed a **631 ms** median combined call on PP3 versus **425–444 ms** on PP0–PP2.
 We moved layer 37 to PP2 and left the language-model head on PP3.
 That changed the layer counts in `--pipeline-model-parallel-layout` from `10/10/11/11` to `10/10/12/10`.
 Signed job `805957` used a fixed seed and `--moe-router-force-load-balancing`.
 It completed **26 finite, unskipped updates** and measured **1,873.87 tokens/s/GPU** over 11–26.
+Job `806022` used the same settings with the `8/11/12/11` layout and measured **1,678.19 tokens/s/GPU** over the same window.
+The `10/10/12/10` layout gave **11.66% higher throughput** in this pair.
 
-[Layout experiment][layout] · [Layout comparison limits][layout-notes]
+[Layout experiment][layout] · [Matched layout control][layout-control] · [Layout comparison limits][layout-notes]
 :::
 
 ::: {.milestone .launcher}
@@ -525,29 +550,33 @@ No chunk override beat the faster default repeat.
 :::
 
 ::: {.intersection}
-`805957` was a standalone layout run.
-Historical job `801165` used normal routing, so it was not a matched control.
-This account includes no result for the `8/11/12/11` control (`806022`) or a full Chonk comparison at 24 SMs.
+The matched layout pair changed placement on several stages, not only layer 37.
+Historical job `801165` used normal routing, so it was not the matched control.
 The EP16 component result did not establish a training gain.
+Job `806167` started the 24-SM training test on `10/10/12/10` with both chunk tuples at their defaults.
+That run had no verified throughput result at the time of this update.
 :::
 ::::
 :::::
 
-## Throughput windows {#throughput}
+## Throughput at updates 11–26 {#throughput}
 
-All three used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
-The source signature, image, routing, and layout differed across runs.
-The rates describe each run on its own, not a speedup from one row to another.
-Each rate used the total tokens, elapsed time, and GPU count for that window.
+The table covers jobs that reached update 26.
+Andrés’s four-update run and its reproduction measured about 1,750 tokens/s/GPU on updates 3–4, not on updates 11–26.
+All four jobs in the table used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
+Only `805957` and `806022` formed a matched pair.
+The other rates describe standalone runs with different source, image, or routing.
+Each rate used the total tokens, elapsed time, and GPU count for updates 11–26.
 
 ::: {.throughput-windows}
-| Run | Updates 11–26 | Updates 45–60 |
-|---|---:|---:|
-| `789768` · image 910 · unsigned · normal routing · stopped at 26 | 1,670.85 tokens/s/GPU (156.89 s/update) | Not measured |
-| `801165` · refreshed image · signed · normal routing · 60 updates | 1,676.42 tokens/s/GPU (156.37 s/update) | 1,665.12 tokens/s/GPU (157.43 s/update) |
-| `805957` · refreshed image · signed · forced-balanced routing · 26 updates | 1,873.87 tokens/s/GPU (139.894 s/update) | Not measured |
+| Run | Updates 11–26 |
+|---|---:|
+| `789768` · image 910 · unsigned · normal routing · stopped at 26 | 1,670.85 tokens/s/GPU (156.89 s/update) |
+| `801165` · refreshed image · signed · normal routing · 60 updates | 1,676.42 tokens/s/GPU (156.37 s/update) |
+| `805957` · refreshed image · signed · forced-balanced · layout `10/10/12/10` | 1,873.87 tokens/s/GPU (139.894 s/update) |
+| `806022` · refreshed image · signed · forced-balanced · layout `8/11/12/11` | 1,678.19 tokens/s/GPU (156.206 s/update) |
 
-: Aggregate tokens/s/GPU and mean seconds per update by window.
+: Aggregate tokens/s/GPU and mean seconds per update for updates 11–26.
 :::
 
 The plot is from the historical run `789768`.
@@ -558,6 +587,15 @@ The update-2 point uses the cumulative time through update 2.
 
 [Historical plot data](data/789768-throughput.csv) · [Measurement policy][method]
 
+### GH200 reference {#gh200-reference}
+
+In [Andrés’s PR #6][fc2], the padded MI300A run `777846` reached about **1,750 tokens/s/GPU** on updates 3–4, about **80%** of the **2,185 tokens/s/GPU** from GH200 job `5530059` on update 3.
+In the historical profiles, PP3 spent **82 vs. 34 ms** per call in FP8 expert matrix multiplications and **169 vs. 84 ms** waiting for expert-parallel peers, on MI300A and GH200 respectively.
+The pipeline bubble was **1.2%** on both.
+
+The later `10/10/12/10` MI300A run measured **1,873.87 tokens/s/GPU** over updates 11–26, about **86%** of that GH200 reference.
+This ratio gives context, not a matched hardware comparison: the layout, timing window, FP8 format, and profiling setup differed.
+
 ## What the runs established {#open-gates}
 
 Full-depth FP8 training went from failing before the first update to completing a 60-update warm run.
@@ -566,7 +604,7 @@ The run outcome in `result.json` and the experiment checks in `output/checks.jso
 
 The full-depth checkpoint trials in this account did not establish restartability.
 The image parity comparison failed even though both arms finished four updates.
-The standalone timings did not establish matched image or layout speedups.
+The layout pair measured the effect of placement on this workload, but did not measure an image speedup.
 The EP16 screen measured communication completion time, not training throughput.
 
 The refreshed image did not replace image 910 as the default on the evidence in this account.
@@ -589,7 +627,9 @@ The EP16 component tests did not change the training default.
 [eager-fit]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-native-fnuz-update2-eager-i910bfcf936d3/experiment.toml
 [eager-timing]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#native-fnuz-warm-cache-baseline-2026-12-01
 [gh200-ledger]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#gh200-chonk-batched-p2p-reproduction
+[gh200-pr]: https://github.com/boeschf/apertus-amd/pull/5
 [fc2]: https://github.com/boeschf/apertus-amd/pull/6
+[padded-repro]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#balanced-random-router-rocm-profile
 [runtime]: https://github.com/boeschf/apertus-amd/pull/9
 [quiet]: https://github.com/boeschf/apertus-amd/commit/e2a4346
 [stream-wait]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-vpp2-fc2pad-p2p-parity-mac1d1ec701d2-i910bfcf936d3/experiment.toml
@@ -600,6 +640,7 @@ The EP16 component tests did not change the training default.
 [uccl]: https://github.com/uccl-project/uccl/tree/fdfd78fc3fc94600e11f992a6e189fd589bc4849/ep
 [ep16]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#uccl-ep16-runtime-tuning
 [layout]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-vpp2-layer37-warm26-primus268/experiment.toml
+[layout-control]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#swiss-ai-chonk-alignment-and-native-fnuz-qualification
 [layout-notes]: https://github.com/boeschf/apertus-amd/blob/main/experiments/CHONK-OPTIMIZATIONS.md#2-pipeline-stage-and-virtual-chunk-balance
 [sms]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-uccl-ep16-sms-primus268/experiment.toml
 [chunks]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-uccl-ep16-chunks-primus268/experiment.toml

@@ -170,6 +170,34 @@ main :is(h2, h3, section)[id] {
   letter-spacing: -0.025em;
 }
 
+.phase-result {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.2rem 0.85rem;
+  margin-bottom: 0.75rem;
+  padding: 0.6rem 0.85rem;
+  color: var(--story-muted);
+  background: #edf7f3;
+  border-inline-start: 3px solid var(--story-accent);
+  border-radius: 0 0.45rem 0.45rem 0;
+  font-size: 0.9rem;
+}
+
+.phase-result > p {
+  margin: 0;
+}
+
+.phase-result > p:first-child {
+  color: var(--story-ink);
+}
+
+.phase-result > p:nth-child(2) {
+  color: var(--story-accent);
+  font-size: 1.1rem;
+  font-variant-numeric: tabular-nums;
+}
+
 .milestone {
   display: flex;
   flex-direction: column;
@@ -281,6 +309,10 @@ main :is(h2, h3, section)[id] {
 }
 
 @media (max-width: 36rem) {
+  .phase-result {
+    flex-direction: column;
+  }
+
   .scorecard {
     grid-template-columns: minmax(0, 1fr);
     gap: 0.4rem;
