@@ -1,23 +1,23 @@
 ---
 title: "From Mid-4B to Chonk"
-subtitle: "Getting native FP8 training to work on 64 AMD MI300As"
-description: "An engineering retrospective in progress, with a measured Chonk throughput window on 64 MI300As."
+subtitle: "Three tracks behind native FP8 training on 64 AMD MI300As"
+description: "An engineering timeline of what changed, what worked, and what still needs proof."
+page-layout: full
 ---
 
 ::: {.eyebrow}
-Engineering retrospective · December 2026
+Engineering retrospective · Through 14 December 2026
 :::
 
-The first milestones came from reproducing Imanol’s Mid-4B tests.
-They gave us a working starting point and optimizations worth investigating, but Chonk’s deeper pipeline, different expert parallelism, and memory demands called for a benchmark of its own.
+Imanol’s Mid-4B runs showed what a tuned mixture-of-experts workload could do on AMD.
+They gave us a reference, not a drop-in recipe: 42-layer KDA Chonk needed its own work on memory, communication, and reproducibility.
+
+::: {.snapshot}
+**Standalone 60-update measurement · Job `801165`**
+
+One warm, unprofiled run on the refreshed Primus 26.8 image, with normal routing and stock batched pipeline transfers.
 
 ::: {.scorecard}
-::: {.metric}
-**1,670.85**
-
-tokens/s/GPU across updates 11–26
-:::
-
 ::: {.metric}
 **64**
 
@@ -25,40 +25,320 @@ MI300As across 16 nodes
 :::
 
 ::: {.metric}
-**156.89 s**
+**1,676.42**
 
-mean update time in the same window
+tokens/s/GPU · updates 11–26
+:::
+
+::: {.metric}
+**1,665.12**
+
+tokens/s/GPU · updates 45–60
 :::
 :::
 
-## The measured window
-
-The best verified AMD window so far used normal routing, a warm compiler cache, and stock batched pipeline communication.
-The run stopped after update 26: the planned 45–60 window and a second matched repetition are still missing.
-The first two points reflect startup; Megatron’s update-2 point is the cumulative rate through update 2.
-
-![Warm Chonk throughput per GPU in job 789768. Updates 11–26 are highlighted; there is no trace beyond update 26.](figures/789768-throughput.svg){fig-alt="Throughput rises from about 500 tokens per second per GPU at update 1 to about 1,670 by update 3, then stays around that rate through update 26. No updates after 26 were measured."}
-
-[Download the plotted samples](data/789768-throughput.csv) · [Read the experiment record](https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md)
-
-## Three threads of the story
-
-::: {.threads}
-::: {.thread}
-### Images
-
-Build AMD and GH200 images from explicit pins, while keeping the platform-specific networking and GPU builds separate.
+**Standalone, not an image speedup.** The refreshed image completed 60 updates, but a separate four-update numerical comparison against image 910 failed.
 :::
 
-::: {.thread}
-### Megatron
-
-Get a full native-FP8 update to fit, then distinguish proven gains from changes that pass transport checks but fail training parity.
+::: {.jump-links role="navigation" aria-label="On this page"}
+- [Three-track timeline](#timeline)
+- [Throughput windows](#throughput)
+- [Open gates](#open-gates)
 :::
 
-::: {.thread}
-### Launcher
+## Three-track timeline {#timeline}
 
-Freeze source, image, and runtime inputs so that a successful job can be traced to what each rank actually ran.
+**Images** supply the software and network stack; **Megatron** determines what the model computes and communicates; the **launcher** pins inputs and records what actually ran.
+Each phase aligns the three tracks so their dependencies are visible.
+
+::::: {.timeline}
+:::: {.phase}
+::: {.phase-date}
+01 · Early November 2026
+:::
+
+### Turn the reference into a baseline
+
+::: {.lanes}
+::: {.milestone .images}
+[Images]{.lane-name}
+
+#### Pin the AMD stack
+
+The rebuilt Apertus image `cb5a384016a9…` kept Primus 26.8 and made reference optimizations opt-in.
+Dense restart and collective smoke checks tested the same application image used for training, not just whether it could be built.
+
+[Rebuilt image and checks][early-image]
+:::
+
+::: {.milestone .megatron}
+[Megatron]{.lane-name}
+
+#### Reproduce the workload, not the timing
+
+Imanol’s historical Mid-4B job `682332` had a **23.55 s** median across updates 11–26.
+The pinned baseline could match model and batch settings, but not the reference’s custom kernels, fusion, routing semantics, or tuning.
+The next baseline was 42-layer KDA Chonk in BF16, not the earlier sliding-window Chonk or the later native-FP8 workload.
+
+[Mid-4B reference][mid-reference] · [KDA baseline][kda-baseline]
+:::
+
+::: {.milestone .launcher}
+[Launcher]{.lane-name}
+
+#### Separate startup from steady work
+
+Frozen source and explicit allocator, compiler, and P2P settings made a cold/warm Mid-4B comparison possible.
+Portable cache reuse shortened the first logged update (**610 → 397 s**), while both 11–26 medians stayed near **36.2 s**.
+“Warm” did not mean every compiler cache was restored.
+
+[Compiler diagnostic][compilation]
 :::
 :::
+::::
+
+:::: {.phase}
+::: {.phase-date}
+02 · Mid to late November 2026
+:::
+
+### Make full-depth native FP8 fit
+
+::: {.lanes}
+::: {.milestone .images}
+[Images]{.lane-name}
+
+#### Verify the native paths separately
+
+Image `910bfcf936d3…` became the platform for two independent GPU checks: the six native AMD FP8 expert matrix multiplications, and 16-rank expert dispatch (EP16) over Slingshot CXI with a BF16 reverse path.
+Both passed as components, before they worked together at full scale.
+
+[Native expert and transport checks][native]
+:::
+
+::: {.milestone .megatron}
+[Megatron]{.lane-name}
+
+#### Get one full Chonk update
+
+Chunking the language-model head reduced isolated incremental peak allocation from **9.24 to 4.06 GiB**; that alone did not make the model fit.
+Recomputing the local projection and add after expert combine later saved **about 2.95 GiB/GPU** at a pipeline fill boundary.
+On **27 Nov**, job `766731` recorded the first finite, unskipped **42-layer native-FP8 update** on all 64 ranks.
+
+[Full-depth update evidence][first-update]
+:::
+
+::: {.milestone .launcher}
+[Launcher]{.lane-name}
+
+#### Treat saving as its own test
+
+The first full-depth update did not prove restartability.
+Job `766741` repeated the finite update but failed in checkpoint planning before writing shards; `766896` passed the 64-rank Gloo plan gather but did not finalize the save.
+
+[Checkpoint outcome][checkpoint]
+:::
+:::
+
+::: {.intersection}
+**Where the tracks met:** passing isolated FP8 and transport checks was necessary, but full-depth training still needed memory changes and a separate checkpoint gate.
+:::
+::::
+
+:::: {.phase}
+::: {.phase-date}
+03 · 1–8 December 2026
+:::
+
+### Find the bottleneck, then measure without a profiler
+
+::: {.lanes}
+::: {.milestone .images}
+[Images]{.lane-name}
+
+#### Bring up a separate GH200 image
+
+The Daint image `d04ec8ab6bd1…` used pinned CUDA and UCCL builds.
+Job `5532525` passed the four-update batched-P2P profiling recipe, with **120.5 s** for update 3.
+It used Hopper’s FP8 format and platform-specific memory fixes, so it was a diagnostic reference, not a matched AMD-versus-NVIDIA throughput result.
+
+[GH200 reproduction, PR #5][gh200]
+:::
+
+::: {.milestone .megatron}
+[Megatron]{.lane-name}
+
+#### Reduce memory and remove a slow GEMM path
+
+An RCCL channel cap reduced observed RCCL device memory on rank 0 from **17.6 to 8.4 GiB** in the VPP4 overlap diagnostic.
+Padding FC2, the second expert projection, from **1,920 to 2,048** was bitwise-checked and avoided a slow AMD kernel variant.
+The kernel gain did not translate directly to update time: pipeline stages still spent time waiting for peers.
+
+[RCCL, GEMM tuning and FC2 padding, PR #6][fc2]
+:::
+
+::: {.milestone .launcher}
+[Launcher]{.lane-name}
+
+#### Freeze the tuning and cache inputs
+
+Early December brought two-update passes with eager RCCL, both with and without portable cache restoration (`771614`, `771621`).
+For the later quiet run, the launcher pinned runtime settings and GEMM table hashes and verified a compatible read-only cache generation.
+Job `789768` on the historical **unsigned** FC2 source measured **1,670.85 tokens/s/GPU** over updates 11–26 with normal routing.
+It stopped at update 26, before the late window and repeat.
+
+[Runtime pins, PR #9][runtime] · [Warm timing record][quiet]
+:::
+:::
+
+::: {.intersection}
+**Where the tracks met:** component timings and forced-routing profiles explained what to change; only the quiet, normal-routing run measured sustained training in its declared window.
+:::
+::::
+
+:::: {.phase}
+::: {.phase-date}
+04 · 9–11 December 2026
+:::
+
+### Run the refreshed image, keep the parity verdict
+
+::: {.lanes}
+::: {.milestone .images}
+[Images]{.lane-name}
+
+#### Publish an immutable candidate
+
+Apertus-2 on Primus 26.8 (`c6430be1510f…`, build job `798635`) updated UCCL and Emerging Optimizers while retaining vendor Torch/HIP.
+RCCL tests passed with GPU P2P enabled, but it helped some collectives and hurt others.
+Isolated AITER forward and gradient checks also passed; neither result promoted the image.
+
+[Image recipe repository][images-repo]
+:::
+
+::: {.milestone .megatron}
+[Megatron]{.lane-name}
+
+#### Keep stock batched pipeline transfers
+
+Switching to stock unbatched overlap ran slower in the partial window and ran out of memory (`790184`).
+An earlier async batching trial completed two updates but failed the offline parity comparison, with different hosts as a confounder.
+The stream-wait-only variant finished a cold smoke test but ran out of memory before its paired numerical check could finish (`799141`).
+Stock batching stayed in the timing baseline.
+
+[Pipeline experiments][native]
+:::
+
+::: {.milestone .launcher}
+[Launcher]{.lane-name}
+
+#### Separate parity from timing
+
+With the same signed FC2 source on both images, `801030` and `801047` each completed four finite updates with all 64 rank receipts.
+The sampled gradient and weight comparison still **failed**.
+After a separate cache seed and verified private restoration, `801165` completed the standalone 60-update warm run.
+
+[Compare the measured windows](#throughput)
+:::
+:::
+
+::: {.intersection}
+**Where the tracks met:** the refresh passed several component checks and ran to completion at full scale, but that did not clear numerical parity or establish a matched image speedup.
+:::
+::::
+
+:::: {.phase}
+::: {.phase-date}
+05 · 14 December 2026
+:::
+
+### Isolate expert communication before changing training
+
+::: {.lanes}
+::: {.milestone .images}
+[Images]{.lane-name}
+
+#### Keep the image fixed
+
+All arms of the expert-communication screen used the same published Primus 26.8 digest and native UCCL over CXI.
+This tested a runtime setting, not a rebuilt image or a new default.
+
+[Pinned UCCL EP source][uccl]
+:::
+
+::: {.milestone .megatron}
+[Megatron]{.lane-name}
+
+#### 24 SMs lead the component screen
+
+On a fixed balanced EP16 fixture, job `806002` measured **22.105 ms** median worst-rank completion for the mixed four-leg sequence at 24 SMs, versus **25.481–25.647 ms** for stock 20.
+That is **13.53% less communication completion time** against the mean of the stock medians, not a Chonk update speedup.
+
+[Why a component win is not a training win][method]
+:::
+
+::: {.milestone .launcher}
+[Launcher]{.lane-name}
+
+#### Bracket the test with stock repeats
+
+Four fresh 16-rank trials ran on the same four MI300A nodes in order **20 → 16 → 24 → 20**.
+All **64 rank-trial receipts** verified native execution and CXI use.
+The next training comparison needs the same signed stack, layout, and fixed-seed routing on both sides.
+
+[Experiment evidence and receipts][receipts]
+:::
+:::
+::::
+:::::
+
+## Throughput windows {#throughput}
+
+These are two **standalone, normal-routing** runs, not the two arms of an image comparison.
+Both use 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
+Rates are aggregate tokens divided by total elapsed update time and GPU count; startup and profiled updates are not included in these windows.
+
+::: {.throughput-windows}
+| Run | Updates 11–26 | Updates 45–60 |
+|---|---:|---:|
+| `789768` · image 910, historical unsigned source | 1,670.85 tokens/s/GPU (156.89 s/update) | Not measured |
+| `801165` · refreshed Primus 26.8, signed source | 1,676.42 tokens/s/GPU (156.37 s/update) | 1,665.12 tokens/s/GPU (157.43 s/update) |
+
+: Aggregate tokens/s/GPU and mean seconds per update by window.
+:::
+
+Job `801165` retained all 60 finite, unskipped updates with no cold fallback or checkpoint I/O.
+The historical trace below is from `789768`; the first two logged points reflect startup, and the point at update 2 is cumulative through update 2.
+
+![Historical job `789768`: the reported window covers updates 11–26; the run stopped after update 26.](figures/789768-throughput.svg){fig-alt="Throughput rises from about 500 tokens per second per GPU at update 1 to about 1,670 by update 3, then stays around that rate through update 26. No updates after 26 were measured."}
+
+[Download the historical plot data](data/789768-throughput.csv) · [Read the measurement rules][method]
+
+## Open gates {#open-gates}
+
+- **Matched throughput.** Compare one change at a time on the same configuration and routing, with repeated, unprofiled warm runs and the same update windows.
+  The normal-routing `801165` reference is not a control for a forced-balanced layout or communication test.
+- **Numerical parity.** The image pair matched sampled initialization and passed scalar and delayed weight-gradient checks, but **197 gradient and 1,760 weight comparisons** exceeded tolerance starting at update 2.
+  That pair does not isolate the cause; finite updates and component checks do not erase the failures.
+- **Restart and promotion.** A full-depth update is not an end-to-end checkpoint/restart test.
+  No image-default or training-default promotion follows from the standalone benchmark or the EP16 screen.
+
+[Experiment ledger][ledger] · [Performance and promotion policy][promotion]
+
+[early-image]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#rebuilt-primus-268-apertus-image
+[mid-reference]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#mid-4b
+[kda-baseline]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#kda-chonk-baseline-primary-target
+[compilation]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#compilation-and-performance-work
+[native]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#swiss-ai-chonk-alignment-and-native-fnuz-qualification
+[first-update]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-swissai-resident-fnuz-i910bfcf936d3/EXECUTION.md#766731-outcome-first-finite-unskipped-42-layer-update
+[checkpoint]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-swissai-resident-fnuz-i910bfcf936d3/EXECUTION.md#766896-outcome-64-rank-gloo-plan-gather-passed-save-did-not-finalize
+[gh200]: https://github.com/boeschf/apertus-amd/pull/5
+[fc2]: https://github.com/boeschf/apertus-amd/pull/6
+[runtime]: https://github.com/boeschf/apertus-amd/pull/9
+[quiet]: https://github.com/boeschf/apertus-amd/commit/e2a4346
+[images-repo]: https://github.com/boeschf/alps-extended-images
+[uccl]: https://github.com/uccl-project/uccl/tree/fdfd78fc3fc94600e11f992a6e189fd589bc4849/ep
+[method]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#measurement-rules
+[receipts]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#outcomes-and-evidence
+[ledger]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md
+[promotion]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#promotion-of-confirmed-optimizations-into-images

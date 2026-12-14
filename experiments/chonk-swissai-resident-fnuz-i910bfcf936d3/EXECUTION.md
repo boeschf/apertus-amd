@@ -3,6 +3,7 @@
 The [brief](../../AMD-CHONK-BRIEF.md) specifies the workload.
 The earlier BF16 [settings preparation](../chonk-swissai-resident-preparation-i910bfcf936d3/experiment.toml) is unchanged and is not a baseline.
 The historical [backend audit](../chonk-swissai-resident-preparation-i910bfcf936d3/RESIDENT-FP8.md) describes the selected TE list-GEMM route, but its FN transport and saved-activation proposals are superseded.
+References below to the combined 16-node investigation cap are historical: the user permanently lifted it on 2026-12-10.
 
 ## Ownership and source admission
 

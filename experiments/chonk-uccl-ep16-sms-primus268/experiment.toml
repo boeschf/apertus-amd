@@ -1,0 +1,25 @@
+# Four independent trials, fresh native processes/buffers for each; benchmark only.
+nodes = 4
+mem_bind = "local"
+
+[image]
+store = "apertus-amd-images"
+sha256 = "c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868"
+
+[environment]
+OMP_NUM_THREADS = "1"
+NCCL_P2P_DISABLE = "0"
+UCCL_EP_TRANSPORT = "cxi"
+UCCL_SOCKET_IFNAME = "hsn"
+UCCL_CXI_THREADING = "safe"
+
+[procedure]
+kind = "commands"
+timeout = 240
+validation = "../validation/chonk_uccl_ep_tuning.py"
+commands = [
+  ["python3", "-u", "/apertus/validation.py", "run", "20", "stock", "stock-before"],
+  ["python3", "-u", "/apertus/validation.py", "run", "16", "stock", "sms16"],
+  ["python3", "-u", "/apertus/validation.py", "run", "24", "stock", "sms24"],
+  ["python3", "-u", "/apertus/validation.py", "run", "20", "stock", "stock-after"],
+]

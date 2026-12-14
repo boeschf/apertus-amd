@@ -3,6 +3,8 @@
 Run Megatron training on CSCS Alps with pinned source, published container images, direct Slurm launches, and reusable compiler caches.
 Start with the included small dense checks before creating larger experiments.
 
+**[Read the project retrospective on GitHub Pages](https://boeschf.github.io/apertus-amd/)**.
+
 ## 1. Set up the repositories
 
 You need [uv](https://docs.astral.sh/uv/getting-started/installation/).
@@ -250,10 +252,11 @@ export IMAGE_STORE=/path/to/writable/shared/image-store
 ./scripts/build.py --source "$RECIPES" \
   --output "$BUILDS/primus268-base" base rocm primus 26.8
 ./scripts/build.py --source "$RECIPES" \
-  --output "$BUILDS/apertus268" app apertus-2 megatron-primus268-rocm
+  --output "$BUILDS/apertus268" app apertus-2 megatron-rocm
 ```
 
 The build tool snapshots the working recipe context, builds from that snapshot, and verifies the exported image.
+For older image-recipe snapshots that still list separate ROCm targets, select `megatron-primus268-rocm` to use Primus 26.8.
 Each successful output contains `image.sqsh`, `source.tar.gz`, `provenance.json`, and logs in `evidence/`.
 A failed build retains its workspace and logs.
 For a standalone ROCm 10 base instead, use selector `base rocm pytorch rocm10.0-ubuntu24.04-py3.12-torch2.13` with its own output directory.
@@ -303,6 +306,10 @@ The registry reference is caller-supplied provenance; the helper does not verify
 
 The scripts are independently copyable; the combined wrapper needs `build.py` and `publish.py` beside it.
 Use each script's `--help` for build/export options.
+
+## Project website
+
+The [Quarto site](site/README.md) has its own preview and GitHub Pages deployment instructions.
 
 ## Development
 

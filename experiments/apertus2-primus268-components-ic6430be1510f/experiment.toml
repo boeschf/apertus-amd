@@ -1,0 +1,23 @@
+# Baked Primus GPU component checks, not a Chonk launch or benchmark.
+nodes = 2
+
+[image]
+store = "apertus-amd-images"
+sha256 = "c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868"
+
+[environment]
+OMP_NUM_THREADS = "1"
+MAX_JOBS = "2"
+UCCL_EP_TRANSPORT = "cxi"
+UCCL_SOCKET_IFNAME = "hsn"
+UCCL_CXI_THREADING = "safe"
+
+[procedure]
+kind = "commands"
+timeout = 900
+validation = "../validation/apertus2_primus268_components.py"
+commands = [
+  ["python3", "-u", "/apertus/validation.py", "stack"],
+  ["python3", "-u", "/apertus/validation.py", "seed"],
+  ["python3", "-u", "/apertus/validation.py", "lifetime"],
+]

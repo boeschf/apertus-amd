@@ -1,0 +1,23 @@
+# Cold attention module build and numerical check; not Chonk or a timing run.
+nodes = 1
+
+[image]
+store = "apertus-amd-images"
+sha256 = "c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868"
+
+[environment]
+OMP_NUM_THREADS = "1"
+MAX_JOBS = "16"
+AITER_LOG_MORE = "1"
+GPU_ARCHS = "gfx942"
+CU_NUM = "228"
+AITER_USE_SYSTEM_TRITON = "1"
+BEVERIN_AITER_ATTN_CVT = "1"
+TORCH_COMPILE_DISABLE = "1"
+NCCL_P2P_DISABLE = "1"
+
+[procedure]
+kind = "commands"
+timeout = 900
+validation = "../validation/apertus2_primus268_attention.py"
+commands = [["python3", "-u", "/apertus/validation.py"]]

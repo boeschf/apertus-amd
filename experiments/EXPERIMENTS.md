@@ -733,6 +733,76 @@ Job `790184` completed seven finite, unskipped updates before Slurm reported two
 The [failure record and partial samples](../artifacts/investigations/chonk-async-p2p/UNBATCHED-789768.md#outcome) show 3.20% longer update time across updates 3–7 than `789768`, but no samples in the planned 11–26 window.
 The batched policy remains in place; the candidate did not qualify and was not retried.
 
+The [stream-wait-only smoke](chonk-vpp2-fc2pad-stream-wait-mac1d1ec701d2-i910bfcf936d3/experiment.toml) uses signed `ac1d1ec`, image 910, and the same full-geometry normal-routing workload for four updates.
+It keeps batched posting and `Work.wait()` and skips only the device-wide fence for nonempty batches.
+It uses private cold compiler caches without publication and is a single-arm training smoke, not a parity or throughput comparison.
+Job `798461` completed `0:0` in 27m27s, with four finite unskipped updates and all 64 rank receipts.
+Updates 3 and 4 took 163.90 s and 161.74 s respectively (1,599.44 and 1,620.73 tokens/s/GPU); these cold smoke samples do not establish a speedup or regression against `789768`.
+
+The [full-geometry parity control](chonk-vpp2-fc2pad-p2p-parity-mac1d1ec701d2-i910bfcf936d3/experiment.toml) and its candidate use the same signed source and frozen inputs, differing only by the appended stream-wait flag.
+The paired validator checks sampled initialization, finalized pre-clip FP32 main gradients, updated weights, and per-rank delayed-wgrad completion on all 64 ranks.
+Both four-update arms are for numerical evidence only; an uninstrumented warm comparison is a separate qualification.
+The stock control `798950` passed all 64 receipts, but candidate `799141` logged three finite updates before Slurm reported an OOM kill on `nid002964`.
+The candidate left no final numerical receipts, so parity is unresolved and throughput qualification for the flag remains blocked.
+
+The [Primus 26.8 timing recipe](chonk-vpp2-fc2pad-quiet-perf-m07e5bd2a4001-ic6430be1510f/experiment.toml) preserves the `789768` stock-batched workload and selects the published Apertus-2 image from job `798635`.
+An image-only comparison uses the same signed FC2 source on both images; the historical unsigned job is not a launch input.
+The signed-source validator and verified Primus warm generation are ready for the first standalone timing run; the exact launch still requires approval.
+Begin qualification with the [RCCL P2P ablation](apertus2-primus268-rccl-p2p-ic6430be1510f/experiment.toml), which compares the image default `NCCL_P2P_DISABLE=1` with explicit `0` in matched one- and two-node microbenchmarks.
+Jobs `800985` and `800986` passed all 18 steps apiece; enabling GPU IPC improved 64 MiB all-reduce bus bandwidth by 111.7% and 56.6%, respectively, but did not improve every collective.
+Follow with the [GPU component gates](apertus2-primus268-components-ic6430be1510f/experiment.toml) and matched Chonk checks before using the refreshed image for performance qualification.
+The [isolated attention diagnostic](apertus2-primus268-attention-ic6430be1510f/experiment.toml) follows the bundled stack timeout and retains its numerical case and deadline while exposing cold JIT progress and forward/backward completion.
+Job `801000` passed isolated AITER forward and all three gradient checks in 7m48s with private cold builds; it is not a Chonk throughput result.
+The [matched full Chonk numerics pair](chonk-vpp2-fc2pad-image-parity-m07e5bd2a4001/experiment.toml) then compares image 910 and the published Primus 26.8 app on the same signed FC2 source and stock batching.
+Jobs `801030` (image 910) and `801047` (Primus 26.8) each finished four finite, unskipped updates and validated all 64 rank receipts, but the [frozen image comparison](../artifacts/primus268-qualification/runs/chonk-vpp2-fc2pad-image-parity-m07e5bd2a4001/image-parity-801030-vs-801047.json) failed.
+All 31,088 sampled initialization tensors matched exactly, scalar and delayed-wgrad checks passed, and the first tolerance failures appeared at update 2.
+There were 197 pre-clip FP32 main-gradient failures and 1,760 post-update weight failures; all failed weight samples were from KDA `A_log` and `gate_out_proj.bias`.
+Update-1 gradients already differed within tolerance before the first optimizer update, so this does not isolate the optimizer epsilon or any transport change.
+The user deferred root-cause analysis to measure performance first; the failed parity verdict, image 910, and the EDF remain unchanged.
+The [warm benchmark plan](../artifacts/investigations/chonk-primus268-image-ab/README.md#performance-investigation-before-the-parity-follow-up) starts with standalone Primus 26.8 and keeps P2P enabled; a matched image comparison requires separate warm controls and repeats.
+The [Chonk optimization backlog](CHONK-OPTIMIZATIONS.md) takes the completed warm job `801165` as its standalone reference.
+Its first investigation [re-analyzes RMSNorm dispatches](CHONK-OPTIMIZATIONS.md#1-width-3584-rmsnorm) from the older Primus-based image 910 and folds the follow-up into the stage/EP profile.
+The [layer-37 warm screen](chonk-vpp2-layer37-warm26-primus268/experiment.toml) moves layer 37 into PP2's second chunk on the historical forced-balanced VPP2 placement, keeping the head on PP3.
+Per user direction this is a direct, unprofiled 26-update screen against the verified Primus warm cache with fixed-seed forced-balanced routing, not a layout-only comparison against normal-routing `801165`.
+Report all updates and summarize **11–26** only; a same-stack forced-balanced control would be needed to attribute any difference to the layout.
+The user approved the [frozen launch](../artifacts/primus268-qualification/runs/chonk-vpp2-layer37-warm26-primus268/20261214T132154Z-195044c9/review.json), submitted once as job `805957` on the clear pinned hosts at 13:23 UTC on 2026-12-14.
+The [forced-balanced `801165` layout control](chonk-vpp2-801165-layout-forced-warm26-primus268/experiment.toml) changes only the layout argument from job `805957`, restoring the exact `8/11/12/11` placement from `801165`.
+The [control plan](../artifacts/primus268-qualification/runs/chonk-vpp2-801165-layout-forced-warm26-primus268/20261214T135239Z-ac5e45cf/review.json) is frozen for a sequential warm comparison over updates **11–26**; submission requires exact approval and clear pinned hosts.
+
+#### UCCL EP16 runtime tuning
+
+The [SM-count component screen](chonk-uccl-ep16-sms-primus268/experiment.toml) runs `20 → 16 → 24 → 20`, in fresh 16-rank CXI steps, on the same four exclusive MI300A nodes.
+It checks all four normal-throughput communication legs with a fixed balanced latent-1792 fixture before collecting 32 mixed-sequence completion samples and eight separate per-leg diagnostic samples.
+The offline verifier requires all 16 native receipts and CXI initialization logs for every trial, preserves per-sample worst-rank completion times, and uses the repeated stock medians to screen for drift.
+This is a communication-only component benchmark, not native training throughput or proof of overlap with GEMMs.
+Slurm `806002` completed on 2026-12-14 at 14:15 UTC on published Primus 26.8 image `c6430be1510f…`, using four nodes disjoint from the pinned Chonk hosts.
+The [verified results](../artifacts/primus268-qualification/runs/chonk-uccl-ep16-sms-primus268/20261214T140631Z-51874030/ep-tuning-verification.json) include all 64 native and CXI receipts and retain all mixed and per-leg diagnostic samples.
+
+| Trial | Worst-rank mixed median (ms) | p90 (ms) |
+|---|---:|---:|
+| 20 SMs before | 25.647 | 25.786 |
+| 16 SMs | 31.496 | 31.663 |
+| 24 SMs | 22.105 | 22.233 |
+| 20 SMs after | 25.481 | 25.621 |
+
+The 24-SM median was **13.53% lower** than the mean of the stock medians, against **0.165 ms** of stock drift, and all four leg diagnostics improved.
+The [chunk screen](chonk-uccl-ep16-chunks-primus268/experiment.toml) holds all six trials at 24 SMs, with the default tuples as the two brackets.
+Slurm `806007` completed on 2026-12-14 at 14:22 UTC, and the [verifier](../artifacts/primus268-qualification/runs/chonk-uccl-ep16-chunks-primus268/20261214T141736Z-ddf63c5b/ep-tuning-verification.json) accepted all 96 native correctness/teardown receipts and 96 CXI logs.
+
+| Trial at 24 SMs | Worst-rank mixed median (ms) | p90 (ms) |
+|---|---:|---:|
+| Default tuples before | 22.198 | 22.314 |
+| Dispatch chunk 14 | 22.184 | 22.288 |
+| Combine chunk 22 | 22.394 | 22.675 |
+| Dispatch chunk 28 | 22.207 | 22.355 |
+| Combine chunk 6 | 22.480 | 22.645 |
+| Default tuples after | 22.155 | 22.281 |
+
+No chunk override beat the faster default bracket, even before applying the **0.043 ms** drift margin.
+The two default-tuple medians averaged **22.176 ms**, within **0.32%** of the Stage 1 24-SM result.
+Keep the stock tuples; 24 SMs is the only component-screen candidate for a matched Chonk comparison against stock 20 SMs under training overlap.
+No training throughput result or production change follows from these screens alone.
+
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.
 It is guarded against relaunch and cannot establish full Chonk fit.

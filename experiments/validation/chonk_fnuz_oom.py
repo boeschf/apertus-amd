@@ -80,7 +80,33 @@ EAGER_PERFORMANCE_FC1_OFF = "chonk-native-fnuz-eager-performance-fc1-off-i910bfc
 EAGER_PERFORMANCE_PROFILES = (EAGER_PERFORMANCE, EAGER_PERFORMANCE_FC1_OFF)
 FC2_QUIET_PERF = "chonk-vpp2-fc2pad-quiet-perf-m804dfd1abd3c-i910bfcf936d3"
 FC2_UNBATCHED = "chonk-vpp2-fc2pad-unbatched-m804dfd1abd3c-i910bfcf936d3"
-FC2_QUIET_PROFILES = (FC2_QUIET_PERF, FC2_UNBATCHED)
+FC2_PRIMUS_PERF = "chonk-vpp2-fc2pad-quiet-perf-m07e5bd2a4001-ic6430be1510f"
+FC2_PRIMUS_SEED = "chonk-vpp2-fc2pad-perf-seed-m07e5bd2a4001-ic6430be1510f"
+FC2_PRIMUS_LAYER37 = "chonk-vpp2-layer37-warm26-primus268"
+FC2_PRIMUS_FORCED_CONTROL = "chonk-vpp2-801165-layout-forced-warm26-primus268"
+FC2_PRIMUS_FORCED_PROFILES = (FC2_PRIMUS_LAYER37, FC2_PRIMUS_FORCED_CONTROL)
+FC2_PRIMUS_PROFILES = (FC2_PRIMUS_SEED, FC2_PRIMUS_PERF, *FC2_PRIMUS_FORCED_PROFILES)
+FC2_PRIMUS_GENERATION = "fa21471d9cc70515d25075b92b4f82022629e77336ff15c2c8c6f2296dd9fbae"
+FC2_PRIMUS_PAYLOAD = "b1b93d3b40758bdfb50c861186f4c464e5a2c9f86f65312c353981e6307e60d6"
+FC2_QUIET_PROFILES = (FC2_QUIET_PERF, FC2_UNBATCHED, FC2_PRIMUS_PERF, *FC2_PRIMUS_FORCED_PROFILES)
+FC2_STREAM_WAIT = "chonk-vpp2-fc2pad-stream-wait-mac1d1ec701d2-i910bfcf936d3"
+FC2_STREAM_WAIT_SOURCE = "ac1d1ec701d2f2f3cd043c800520f3f5c00ad6ab"
+FC2_STREAM_WAIT_SNAPSHOT = (
+    "4f3293ef5f58c31319caf03906e295f9fbdb55d8",
+    "caa53543b2e2fa5735d461136c72b1243659d0e142c488c66278375994d7caa7",
+    "37be14da5c3ce7918f4f7a54b99329466af5fc3e7269b18472e1220e534bb32e",
+)
+FC2_STREAM_WAIT_FLAG = "--batch-p2p-stream-wait-only"
+FC2_STREAM_WAIT_PARITY = "chonk-vpp2-fc2pad-p2p-parity-mac1d1ec701d2-i910bfcf936d3"
+FC2_STREAM_WAIT_PROFILES = (FC2_STREAM_WAIT, FC2_STREAM_WAIT_PARITY)
+FC2_IMAGE_PARITY = "chonk-vpp2-fc2pad-image-parity-m07e5bd2a4001"
+FC2_SIGNED_SOURCE = "07e5bd2a400162d5a5f9e78253ec398fd59af90d"
+FC2_SIGNED_SNAPSHOT = (
+    "d3a578aff9a063e85f9ca46744b9a54bfc6ead72",
+    "3678a14723412b26d9df2c2af063c55c36599d29665163fffa5e39c8ef8b580a",
+    "6035039866598c759d46089d97b368d2b270944a388b7f890c771c0f4a139b6a",
+)
+FC2_COLD_SCREENS = (*FC2_STREAM_WAIT_PROFILES, FC2_IMAGE_PARITY, FC2_PRIMUS_SEED)
 PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES, *FC2_QUIET_PROFILES)
 EAGER_ROCPROF = "chonk-pp-balance-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 BATCHED_P2P_ROCPROF = "chonk-pp-balance-batched-p2p-rocprof-m0aa4b4f0546b-i910bfcf936d3"
@@ -130,6 +156,8 @@ FC2_PAD_REPRO_EXECUTION_PIN = "9bb1c7ff56f5e0ad800c890e96cd720e17a7052ef65c4e96f
 FC2_QUIET_GENERATION = "46facc48be5c668ecc7c124a580e2e9810776c100b97304ab28d8e919b4a189e"
 FC2_QUIET_PAYLOAD = "ba56f6e758c40b7c302c3a580ef57437d34dba61229ab3aff9793598b371b77e"
 FC2_QUIET_ARGS = "417f408d3fe7cd07ef7f417a1b8bd8f1d6b0748148fc6ad3bded267d3639524b"
+FC2_PRIMUS_LAYER37_ARGS = "9401c9110ca0a7c1f287a1a0a2386af8dafb1527124fe3f69a07562e21345d9e"
+FC2_PRIMUS_FORCED_CONTROL_ARGS = "feabac2b8b52d87c33fe44c153846b14b358456d78abf72c5c60de7ee4a1ed2c"
 FC2_QUIET_ENV = "c007b4e5747776df138027976e441c52776383dc52c44006dacc6d5d2351ad88"
 FC2_QUIET_EXECUTION_PIN = "8bda575fd6ed3de769ef56aeb362d19e5461622c2d05030ba88fa58eeb00a068"
 # Compiler cache published by job 777846 for the padded source, and its payload.
@@ -322,6 +350,19 @@ STALL_SOURCE = "041c1d753028e4190efb342accb98a6f362ee7dd"
 CK_PREWARM = "APERTUS_CHONK_CK_PREWARM"
 CK_NODE_VERIFIED = "node-verified"
 CK_IMAGE = "910bfcf936d3f7a1dfd17dc560481cfeff6c5d9a7f5619c14f43b17348a28490"
+PRIMUS268_IMAGE = "c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868"
+IMAGE_PARITY_COMPONENTS = {
+    CK_IMAGE: (
+        "0.3.1", "52d4184c89deb5631be6dac6a9b1c40896c9e26e",
+        "fb347417de0ebbf3b0e87a514fa7896f9dd2eaa23b72fb7ba7f86cd7fed18d89",
+        "4baa5ce460e9d5b0bd54ac95e446b65f129240642941e3c23d74ca2511e6300f",
+    ),
+    PRIMUS268_IMAGE: (
+        "0.4.0", "fdfd78fc3fc94600e11f992a6e189fd589bc4849",
+        "b8937437b0fcf0c5674b12a71b4ed15b87a558627ab1e4c070e4ed19058bd438",
+        "7aff70ec81f7d0727aca7b461130c5400b02d00db12bf9ddd2d7e4f20560637d",
+    ),
+}
 CK_STEM = ("fmha_bwd_d128_bf16_batch_b16x128x128x16x128x16x32x128x128_r1x4x1_r4x1x1_"
            "r1x4x1_w16x16x32_w16x16x16_o1_maxq0_npad_nbias_ndbias_mask_ndropout_ndeterministic_ntrload_gfx9")
 CK_OBJECT = CK_STEM + ".so.40ee1ee0"
@@ -834,9 +875,9 @@ def timing_child_timeout(name):
     """Return the pinned child-process budget for a timing probe."""
     if name in VPP4_PROFILES:
         return VPP4_TIMEOUT
-    if name in (*ROCPROF_PROFILES, *VPP2_FITS):
+    if name in (*ROCPROF_PROFILES, *VPP2_FITS, *FC2_COLD_SCREENS):
         return PROFILE_TIMEOUT
-    if name == FC2_UNBATCHED:
+    if name in (FC2_UNBATCHED, *FC2_PRIMUS_FORCED_PROFILES):
         return FC2_UNBATCHED_TIMEOUT
     if name in PERFORMANCE_PROFILES:
         return EAGER_PERFORMANCE_TIMEOUT
@@ -854,7 +895,9 @@ def verify_ck_prewarm_inputs(settings, rank, env):
         scratch = SAVE_GLOO_SCRATCH
     name = settings.get("experiment")
     # Warm layout probes use the pinned image directly from the immutable registry.
-    if (settings["image"]["sha256"] != CK_IMAGE
+    ck_image_ok = (fc2_quiet_performance_profile(settings) if name in (FC2_IMAGE_PARITY, *FC2_PRIMUS_PROFILES)
+                   else settings["image"]["sha256"] == CK_IMAGE)
+    if (not ck_image_ok
             or (name not in WARM_LAYOUT_PROFILES and not settings.get("registry_image_path"))
             or settings["scratch_root"] != scratch
             or (settings["cache"]["mode"] != "cold" and not timing_screen_profile(settings))
@@ -887,10 +930,10 @@ def prewarm_ck(output, rank, emit):
         emit("ck_prewarm_build_exit", **record)
     handoffs = wait(ready, session, timeout)
     verify_ck_handoffs(handoffs)
-    if settings["experiment"] == FC2_UNBATCHED:
+    if settings["experiment"] in (FC2_UNBATCHED, *FC2_COLD_SCREENS, FC2_PRIMUS_PERF, *FC2_PRIMUS_FORCED_PROFILES):
         # The ordered node receipts from job 789768 and block placement pin each PP rank's host.
         if [row["hostname"].split(".", 1)[0] for row in handoffs] != FC2_PAD_REPRO_HOSTS.split(","):
-            raise ValueError("unbatched screen rank placement differs from job 789768")
+            raise ValueError("P2P screen rank placement differs from job 789768")
     own = handoffs[node]
     if own["hostname"] != socket.gethostname():
         raise ValueError("CK source is not on this rank's node")
@@ -4384,12 +4427,20 @@ def wrap_pp1_kda_backward(original, completion, evidence):
 
 
 def fc2_quiet_performance_profile(frozen):
-    """Pin the normal-routing workload, quiet settings and read-only seed."""
+    """Pin each quiet FC2 arm's workload, source, placement, and warm-cache identity."""
     def digest(value):
         return sha256_bytes(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
     name = frozen["experiment"]
     unbatched = name == FC2_UNBATCHED
+    forced = name in FC2_PRIMUS_FORCED_PROFILES
+    args_digest = {FC2_PRIMUS_LAYER37: FC2_PRIMUS_LAYER37_ARGS,
+                   FC2_PRIMUS_FORCED_CONTROL: FC2_PRIMUS_FORCED_CONTROL_ARGS}.get(name, FC2_QUIET_ARGS)
+    stream_wait = name in FC2_STREAM_WAIT_PROFILES
+    image_parity = name == FC2_IMAGE_PARITY
+    primus = name in FC2_PRIMUS_PROFILES
+    seed = name == FC2_PRIMUS_SEED
+    cold = stream_wait or image_parity or seed
     args = frozen["args"].copy()
     if unbatched:
         if BATCHED_P2P_FLAG in args or option(args, "--train-iters") != str(PERFORMANCE_WINDOWS[0][1]):
@@ -4397,25 +4448,47 @@ def fc2_quiet_performance_profile(frozen):
         # Recover the control's argv exactly, including option order.
         args[args.index("--train-iters") + 1] = str(EAGER_PERFORMANCE_STEPS)
         args.append(BATCHED_P2P_FLAG)
+    if cold:
+        count = args.count(FC2_STREAM_WAIT_FLAG)
+        permitted = (0,) if image_parity or seed else (1,) if name == FC2_STREAM_WAIT else (0, 1)
+        if (count not in permitted
+                or option(args, "--train-iters") != "4"):
+            if image_parity:
+                raise ValueError("image parity requires four updates and stock batched PP")
+            if seed:
+                raise ValueError("Primus cache seed requires four updates and stock batched PP")
+            raise ValueError("unexpected stream-wait FC2 smoke or parity policy/update count")
+        if count:
+            args.remove(FC2_STREAM_WAIT_FLAG)
+        args[args.index("--train-iters") + 1] = str(EAGER_PERFORMANCE_STEPS)
+    time = PROFILE_TIME if cold else FC2_UNBATCHED_TIME if unbatched or forced else EAGER_PERFORMANCE_TIME
     resources = dict(nodes=16, gpus_per_node=4, cpus_per_node=192, cpus_per_task=48, memory_gb=0,
-                     account="csstaff", partition="mi300", reservation="cscs", nodelist=FC2_PAD_REPRO_HOSTS,
-                     time=FC2_UNBATCHED_TIME if unbatched else EAGER_PERFORMANCE_TIME,
+                      account="csstaff", partition="mi300", reservation="cscs", nodelist=FC2_PAD_REPRO_HOSTS,
+                      time=time,
                      cpu_bind="map_ldom:0,1,2,3", mem_bind="local",
                      distribution="block:block", mpi="pmix", network="disable_rdzv_get", uenv_passthrough="ignore")
-    procedure = dict(kind="cache_probe", timeout=timing_child_timeout(name), gpu_identity_timeout=600,
+    procedure = dict(kind="probe" if cold and not seed else "cache_probe",
+                     timeout=timing_child_timeout(name), gpu_identity_timeout=600,
                      validation="../validation/chonk_fnuz_oom.py", auxiliary_source=KDA_RELEASE)
+    snapshots = ((FC2_SIGNED_SNAPSHOT,) if image_parity or primus else (FC2_STREAM_WAIT_SNAPSHOT,) if stream_wait else
+                  (FC2_PAD_SNAPSHOT, (*FC2_PAD_SNAPSHOT[:2], FC2_PAD_REPRO_MANIFEST)))
+    commit = FC2_SIGNED_SOURCE if image_parity or primus else FC2_STREAM_WAIT_SOURCE if stream_wait else FC2_PAD_SOURCE
+    images = (PRIMUS268_IMAGE,) if primus else (CK_IMAGE, PRIMUS268_IMAGE) if image_parity else (CK_IMAGE,)
     snapshot = tuple(frozen["source_snapshot"][k] for k in ("tree", "sha256", "manifest_sha256"))
+    expected_generation = None if cold else FC2_PRIMUS_GENERATION if primus else FC2_QUIET_GENERATION
     if (frozen["resources"] != resources or frozen["launch"] != {"submit": True, "job_id": None}
-            or frozen["procedure"] != procedure or frozen["cache"].get("mode") != "warm"
-            or frozen["cache"].get("generation") != FC2_QUIET_GENERATION
-            or frozen["source"]["commit"] != FC2_PAD_SOURCE
-            or snapshot not in (FC2_PAD_SNAPSHOT, (*FC2_PAD_SNAPSHOT[:2], FC2_PAD_REPRO_MANIFEST))
-            or frozen["image"]["sha256"] != CK_IMAGE or not frozen.get("registry_image_path")
+            or frozen["procedure"] != procedure
+            or frozen["cache"].get("mode") != ("cold" if cold else "warm")
+            or frozen["cache"].get("generation") != expected_generation
+            or frozen["source"]["commit"] != commit
+            or snapshot not in snapshots
+            or frozen["image"]["sha256"] not in images or not frozen.get("registry_image_path")
             or frozen["scratch_root"] != "/dev/shm/apertus-amd"
             or frozen["entrypoint"] != "pretrain_gpt.py"
             or frozen["prepare"] != [["make", "-C", "megatron/core/datasets"]]
             or {"legacy_cache_inputs_sha256", "execution_environment"} & frozen.keys()
-            or digest(args) != FC2_QUIET_ARGS or digest(frozen["environment"]) != FC2_QUIET_ENV
+             or digest(args) != args_digest
+             or digest(frozen["environment"]) != FC2_QUIET_ENV
             or experiment_inputs.identity_digest(frozen) != FC2_QUIET_EXECUTION_PIN):
         raise ValueError("unexpected quiet FC2 performance inputs")
     return True
@@ -4424,7 +4497,7 @@ def fc2_quiet_performance_profile(frozen):
 def timing_screen_profile(frozen):
     """Pin the accepted one-update workload except for timing-only settings and length."""
     name = frozen.get("experiment")
-    if name in FC2_QUIET_PROFILES:
+    if name in (*FC2_QUIET_PROFILES, *FC2_COLD_SCREENS):
         return fc2_quiet_performance_profile(frozen)
     if name not in (TIMING_SCREEN, TIMING_CACHE_SEED, TIMING_CACHE_WARM, *EAGER_PERFORMANCE_PROFILES,
                     *UPDATE2_DIAGNOSTICS, *WARM_LAYOUT_PROFILES):
@@ -5420,21 +5493,350 @@ def profile_artifacts(output, ranks=PROFILE_RANKS):
     return traces
 
 
+def p2p_parity_indices(size):
+    """Select up to 17 deterministic positions spanning a logical tensor."""
+    if size < 1:
+        raise ValueError("empty parity tensor")
+    return list(range(size)) if size <= 17 else [i * (size - 1) // 16 for i in range(17)]
+
+
+def p2p_parity_capture(torch, params, *, gradients=False):
+    """Copy only gathered samples to the host, without flattening noncontiguous storage."""
+    tensors, samples = [], []
+    for name, param in params:
+        value = getattr(param, "main_grad", None) if gradients else param
+        dtypes = (torch.float32,) if gradients else (torch.bfloat16, torch.float32)
+        if value is None or not value.is_cuda or value.shape != param.shape or value.dtype not in dtypes:
+            raise ValueError(f"invalid device {'main gradient' if gradients else 'parameter'}: {name}")
+        value = value.detach()
+        indices = p2p_parity_indices(value.numel())
+        index = torch.tensor(indices, dtype=torch.long, device=value.device)
+        if value.is_contiguous():
+            sample = value.view(-1).index_select(0, index)
+        else:
+            sample = value[torch.unravel_index(index, value.shape)]
+        tensors.append([name, str(value.dtype), list(value.shape)])
+        samples.append(sample.float())
+    if not samples:
+        raise ValueError("no parity tensors on rank")
+    receipt = {"tensors": tensors, "values": torch.cat(samples).tolist()}
+    p2p_parity_vectors(receipt, "grads" if gradients else "weights")
+    return receipt
+
+
+def p2p_parity_vectors(receipt, kind):
+    """Decode and check one rank's complete sampled tensor inventory."""
+    values = receipt["values"]
+    vectors = {}
+    offset = 0
+    for name, dtype, shape in receipt["tensors"]:
+        if (not isinstance(name, str) or not name or name in vectors
+                or dtype not in ({"torch.float32"} if kind == "grads" else {"torch.float32", "torch.bfloat16"})
+                or any(type(n) is not int or n <= 0 for n in shape)):
+            raise ValueError("invalid parity tensor identity")
+        count = len(p2p_parity_indices(math.prod(shape)))
+        sample = values[offset:offset+count]
+        if len(sample) != count or any(type(x) not in (int, float) or not math.isfinite(x) for x in sample):
+            raise ValueError(f"missing or non-finite {kind} sample for {name}")
+        vectors[name] = (dtype, shape, sample)
+        offset += count
+    if not vectors or offset != len(values):
+        raise ValueError("missing parity tensors or trailing samples")
+    return vectors
+
+
+def p2p_parity_rank(output, rank, enabled, hosts, image=None):
+    """Check sampled rank, host, update, scalar and delayed-wgrad receipts."""
+    row = json.loads((output / f"p2p-parity-rank-{rank}.json").read_text())
+    stage = rank // 16
+    if image is not None:
+        if (row.get("image") != image or row["updates"] != [1, 2, 3, 4]
+                or row.get("initial") != 0 or row.get("components") != image_parity_components(image, rank)):
+            raise ValueError(f"missing image identity or committed update list for rank {rank}")
+        read_sample = lambda i: json.loads((output / f"image-parity-rank-{rank}-update-{i}.json").read_text())
+        row["initial"] = read_sample(0)
+        row["updates"] = [read_sample(i) for i in row["updates"]]
+    if ((row["rank"], row["host"]) != (rank, hosts[rank // 4]) or row["stream_only"] is not enabled
+            or len(row["updates"]) != 4):
+        raise ValueError(f"invalid numerical receipt for rank {rank}")
+    initial = p2p_parity_vectors(row["initial"], "initial")
+    if not (any(".self_attention." in k for k in initial)
+            and any(".router." in k for k in initial)
+            and any(".experts." in k for k in initial)):
+        raise ValueError(f"missing attention, router, or expert samples on rank {rank}")
+    expected = [{str(MICRO): n} if n else {} for n in p2p_parity_expert_counts(stage)]
+    for i, step in enumerate(row["updates"], 1):
+        if (step["update"] != i or step["delayed_counts"] != expected
+                or not math.isfinite(step["grad_norm"]) or step["grad_norm"] <= 0
+                or set(step["loss"]) != ({"lm loss"} if stage == 3 else set())
+                or not all(math.isfinite(v) for v in step["loss"].values())):
+            raise ValueError(f"invalid numerical update {i} on rank {rank}")
+        for kind in ("grads", "weights"):
+            sampled = p2p_parity_vectors(step[kind], kind)
+            if (sampled.keys() != initial.keys()
+                    or any(s[1] != initial[k][1] or (kind == "weights" and s[0] != initial[k][0])
+                           for k, s in sampled.items())):
+                raise ValueError(f"sample tensor inventory changed on rank {rank}, update {i}")
+    return row
+
+
+def compare_p2p_vectors(left, right, kind, context, report):
+    """Record every failing tensor using the previous EP16 parity tolerances."""
+    if left["tensors"] != right["tensors"]:
+        raise ValueError(f"{kind} sampled tensor identities differ: {context}")
+    vectors = [p2p_parity_vectors(receipt, kind) for receipt in (left, right)]
+    for name, (dtype, shape, x) in vectors[0].items():
+        y = vectors[1][name][2]
+        differences = [a - b for a, b in zip(x, y, strict=True)]
+        delta = max(map(abs, differences))
+        scale = max(map(abs, x + y))
+        details = dict(max_abs=delta, scale=scale)
+        if kind == "grads":
+            l2 = math.hypot(*differences)
+            l2_limit = 2e-2 * max(math.hypot(*x), math.hypot(*y)) + 1e-7
+            limit = 5e-2 * scale + 1e-7
+            ok = l2 <= l2_limit and delta <= limit
+            details.update(l2=l2, l2_limit=l2_limit)
+        elif kind == "weights":
+            limit = (2**-7 if dtype == "torch.bfloat16" else 5e-5) * scale + 1e-6
+            ok = delta <= limit
+        else:
+            limit = 0.0
+            ok = all(float(a).hex() == float(b).hex() for a, b in zip(x, y, strict=True))
+        report["tensor_checks"][kind] += 1
+        report["max_abs"][kind] = max(report["max_abs"][kind], delta)
+        if not ok:
+            report["failures"].append(dict(context, kind=kind, tensor=name, dtype=dtype, shape=shape,
+                                           samples=len(x), max_abs_limit=limit, **details))
+
+
+def verify_p2p_pair(control, candidate):
+    """Require identical frozen settings apart from run IDs and one appended flag."""
+    for plan in (control, candidate):
+        if plan["experiment"] != FC2_STREAM_WAIT_PARITY or not timing_screen_profile(plan):
+            raise ValueError("not an approved-shape P2P parity experiment")
+    if (candidate["args"] != control["args"] + [FC2_STREAM_WAIT_FLAG]
+            or {k: v for k, v in control.items() if k not in {"id", "args"}}
+            != {k: v for k, v in candidate.items() if k not in {"id", "args"}}):
+        raise ValueError("P2P parity plans differ by more than the stream-wait flag")
+
+
+def verify_image_pair(control, candidate):
+    """Require the selected signed source and stock policy on both pinned images."""
+    for plan, image in zip((control, candidate), (CK_IMAGE, PRIMUS268_IMAGE), strict=True):
+        if (plan["experiment"] != FC2_IMAGE_PARITY or plan["image"]["sha256"] != image
+                or not timing_screen_profile(plan)):
+            raise ValueError("unexpected image parity arm")
+    variant = {"id", "image", "image_path", "registry_image_path"}
+    if ({k: v for k, v in control.items() if k not in variant}
+            != {k: v for k, v in candidate.items() if k not in variant}):
+        raise ValueError("image parity arms differ by more than image identity")
+
+
+def image_parity_components(image, rank, *, live=False):
+    """Pin the actual UCCL and RCCL loaded files and optimizer package."""
+    optimizer, uccl_head, ep_sha, rccl_sha = IMAGE_PARITY_COMPONENTS[image]
+    ep = Path("/opt/venv/lib/python3.12/site-packages/uccl/ep.abi3.so")
+    rccl = Path("/opt/alps/rocm/rccl/lib/librccl.so.1.0")
+    result = dict(optimizer=optimizer, uccl=uccl_head, uccl_extension=str(ep), rccl_library=str(rccl))
+    if rank % 4 == 0:
+        result.update(uccl_sha256=ep_sha, rccl_sha256=rccl_sha)
+    if live:
+        loaded = sys.modules.get("uccl.ep")
+        mapped = {Path(line.split()[-1]).resolve() for line in Path("/proc/self/maps").read_text().splitlines()
+                  if "/librccl.so" in line}
+        if (loaded is None or Path(loaded.__file__).resolve() != ep or mapped != {rccl}
+                or importlib.metadata.version("emerging-optimizers") != optimizer
+                or Path("/opt/uccl/.git/HEAD").read_text().strip() != uccl_head
+                or (rank % 4 == 0 and (sha256(ep), sha256(rccl)) != (ep_sha, rccl_sha))):
+            raise ValueError("live optimizer, UCCL extension, or RCCL mapping differs from the pinned image")
+    return result
+
+
+def compare_p2p_pair(control, candidate):
+    """Compare both completed arms; correctness samples are not throughput evidence."""
+    paths = (control, candidate)
+    plans = [json.loads((path / "resolved.json").read_text()) for path in paths]
+    image_pair = plans[0]["experiment"] == FC2_IMAGE_PARITY
+    (verify_image_pair if image_pair else verify_p2p_pair)(*plans)
+    modes = (False, not image_pair)
+    images = tuple(plan["image"]["sha256"] if image_pair else None for plan in plans)
+    hosts = FC2_PAD_REPRO_HOSTS.split(",")
+    job_ids = []
+    for path, plan, enabled, image in zip(paths, plans, modes, images, strict=True):
+        result = json.loads((path / "result.json").read_text())
+        checks = json.loads((path / "output/checks.json").read_text())
+        launch = json.loads((path / "launch.json").read_text())
+        job = json.loads((path / "submission.json").read_text())["job_id"]
+        if (result["status"] != "passed" or result["cache"]["actual"] != "cold"
+                or result["cache"]["publication"] != "not applicable (probe)"
+                or checks["status"] != "passed" or checks["hosts"] != hosts
+                or checks["p2p_parity"] != ({"stream_only": enabled, "ranks": WORLD, "image": image}
+                                            if image_pair else {"stream_only": enabled, "ranks": WORLD})
+                or launch["status"] != "finished" or launch["returncode"] != 0 or launch["job_id"] != job
+                or sha256(path / "validation.py") != plan["validation"]["sha256"]):
+            raise ValueError(f"incomplete or mismatched parity arm: {path}")
+        job_ids.append(job)
+    if len(set(job_ids)) != 2:
+        raise ValueError("P2P parity needs two distinct jobs")
+    report = dict(status="passed", scope="four full-layout sampled updates, not throughput",
+                  ranks=WORLD, updates_per_arm=4, hosts=hosts, control_job=job_ids[0], candidate_job=job_ids[1],
+                  tensor_checks=Counter(), max_abs=Counter(), failures=[])
+    if image_pair:
+        report.update(comparison="stock batched PP across images", images=images)
+    for rank in range(WORLD):
+        left = p2p_parity_rank(control / "output", rank, modes[0], hosts, images[0])
+        right = p2p_parity_rank(candidate / "output", rank, modes[1], hosts, images[1])
+        compare_p2p_vectors(left["initial"], right["initial"], "initial", dict(rank=rank, update=0), report)
+        for a, b in zip(left["updates"], right["updates"], strict=True):
+            context = dict(rank=rank, update=a["update"])
+            for field, x, y, rtol in [
+                ("grad_norm", a["grad_norm"], b["grad_norm"], 5e-3),
+                *((key, a["loss"][key], b["loss"][key], 2e-4) for key in a["loss"]),
+            ]:
+                if not math.isclose(x, y, rel_tol=rtol, abs_tol=1e-6):
+                    report["failures"].append(dict(context, kind=field, control=x, candidate=y))
+            for kind in ("grads", "weights"):
+                compare_p2p_vectors(a[kind], b[kind], kind, context, report)
+    if report["failures"]:
+        report["status"] = "failed"
+    return report
+
+
+def p2p_parity_expert_counts(stage):
+    """Return delayed weight owners for the two local model chunks of the fixed layout."""
+    moe_layers = ((0, 5), (5, 6), (6, 6), (5, 6))
+    return [layers * 2 * (256 // 16) for layers in moe_layers[stage]]
+
+
+def p2p_parity_owners(model, stage, torch):
+    """Check full-layout adapter coverage and keep only native owner references."""
+    groups = []
+    for chunk, expected in zip(model, p2p_parity_expert_counts(stage), strict=True):
+        adapters = [module._resident_fp8 for module in chunk.modules()
+                    if getattr(module, "_resident_fp8", None) is not None]
+        owners = [(adapter, adapter._weight_version()) for adapter in adapters]
+        params = [param for adapter in adapters for param in adapter.params]
+        if (len(params) != expected or len({id(p) for p in params}) != expected
+                or any(len(adapter.params) != 32 for adapter in adapters)
+                or {id(p) for p in params} != {id(p) for p in chunk._resident_fp8_delayed_params}
+                or any(not p.is_cuda or p.dtype != torch.bfloat16
+                       or p.main_grad.dtype != torch.float32 or p.main_grad.device != p.device
+                       or p.main_grad.shape != p.shape for p in params)):
+            raise ValueError("resident BF16 weight ownership or FP32 main gradient mismatch")
+        groups.append((chunk, owners, params))
+    return groups
+
+
+def install_p2p_parity(training, evidence, stream_only, persist=None):
+    """Sample at update boundaries, never inside pipeline communication or a microbatch."""
+    import torch
+    from megatron.core import parallel_state as mpu
+    from megatron.core.num_microbatches_calculator import get_num_microbatches
+    from megatron.core.optimizer.layer_wise_optimizer import LayerWiseDistributedOptimizer
+    from megatron.core.pipeline_parallel import schedules
+
+    if (torch.version.git_version != "11ef10939935619f2c723ba326e3808a750a924e"
+            or (torch.__version__, torch.version.hip) != CK_VENDOR):
+        raise ValueError("unexpected Torch/HIP for P2P parity")
+    original = training.train_step
+
+    @wraps(original)
+    def step(forward_step_func, data_iterator, model, optimizer, opt_param_scheduler, config,
+             forward_backward_func, iteration=None):
+        live = training.get_args()
+        stage = mpu.get_pipeline_model_parallel_rank()
+        sizes = {k: getattr(mpu, f"get_{k}_parallel_world_size")() for k in GEOMETRY}
+        if (sizes != GEOMETRY or stage != evidence["rank"] // 16
+                or iteration != len(evidence["updates"]) or live.consumed_train_samples != iteration * BATCH
+                or not live.mock_data or live.seed != 42 or live.fp8 is not None
+                or live.moe_router_load_balancing_type != "quantile_balancing"
+                or live.moe_router_quantile_balancing_method != "histogram"
+                or live.moe_router_force_load_balancing or live.moe_use_offloading_experts
+                or not (live.moe_use_fp8_dispatch and live.moe_fp8_dispatch_fnuz and live.moe_resident_fp8_fnuz
+                        and live.moe_resident_fp8_fnuz_recompute_fc1 and live.moe_recompute_post_combine)
+                or not live.check_grad_norm or live.optimizer != "md_decoupling" or not live.eager_nccl_init
+                or live.params_dtype != torch.bfloat16 or live.main_grads_dtype != torch.float32
+                or (live.seq_length, live.micro_batch_size, live.global_batch_size) != (SEQ, MBS, BATCH)
+                or get_num_microbatches() != MICRO or type(optimizer) is not LayerWiseDistributedOptimizer
+                or optimizer.async_allgather or not live.overlap_grad_reduce
+                or forward_backward_func is not schedules.forward_backward_pipelining_with_interleaving
+                or not config.batch_p2p_comm or config.overlap_p2p_comm or config.overlap_p2p_comm_warmup_flush
+                or getattr(config, "batch_p2p_stream_wait_only", False) is not stream_only
+                or not config.overlap_moe_expert_parallel_comm or not config.delay_wgrad_compute
+                or not config.finalize_model_grads_func or len(config.grad_sync_func or []) != 2):
+            raise ValueError("unexpected effective full-geometry P2P parity recipe")
+        groups = p2p_parity_owners(model, stage, torch)
+        params = [(f"{i}/{name}", p) for i, chunk in enumerate(model)
+                  for name, p in chunk.named_parameters() if p.requires_grad]
+        if iteration == 0:
+            evidence["initial"] = p2p_parity_capture(torch, params)
+            if persist is not None:
+                persist(0, evidence["initial"])
+                evidence["initial"] = 0
+        row = {"update": iteration + 1}
+
+        @wraps(forward_backward_func)
+        def observe_finalized(*args, **kwargs):
+            if "grads" in row:
+                raise ValueError("P2P parity needs an update with exactly one schedule attempt")
+            result = forward_backward_func(*args, **kwargs)
+            # The native schedule has finalized gradients and joined delayed wgrad streams.
+            # Read before train_step can sanitize, clip, or hand gradients to the optimizer.
+            delayed = []
+            for chunk, owners, expected in groups:
+                counts = chunk._resident_fp8_grad_counts
+                if (set(counts) != set(expected)
+                        or any(counts[p] != MICRO or p.grad is not None for p in expected)
+                        or (expected and not chunk._resident_fp8_grad_streams)
+                        or any(a._outstanding or a._pending or a._version != version for a, version in owners)
+                        or any(bg.grad_reduce_handle is not None
+                               for bg in chunk.bucket_groups + chunk.expert_parallel_bucket_groups)):
+                    raise ValueError("resident FNUZ delayed wgrad or gradient reduction did not drain")
+                delayed.append(dict(Counter(str(n) for n in counts.values())))
+            row["delayed_counts"] = delayed
+            row["grads"] = p2p_parity_capture(torch, params, gradients=True)
+            return result
+
+        result = original(forward_step_func, data_iterator, model, optimizer, opt_param_scheduler,
+                          config, observe_finalized, iteration)
+        losses, skipped, checkpoint, early_exit, _, grad_norm, _, _ = result
+        if skipped or checkpoint or early_exit or "grads" not in row:
+            raise ValueError("missing finalized gradients or interrupted optimizer update")
+        for _, owners, _ in groups:
+            for adapter, version in owners:
+                if not all(a == x and b < y and c == z
+                           for (a, b, c), (x, y, z) in zip(version, adapter._weight_version(), strict=True)):
+                    raise ValueError("resident BF16 weights were not updated in place")
+        row.update(loss={k: float(v) for k, v in losses.items()}, grad_norm=float(grad_norm),
+                   weights=p2p_parity_capture(torch, params))
+        if persist is not None:
+            persist(iteration + 1, row)
+        evidence["updates"].append(row if persist is None else iteration + 1)
+        return result
+
+    training.train_step = step
+
+
 def run_timing_screen(output, source, entrypoint, argv, frozen):
     """Keep only startup identity and a host-only update counter in the timing child."""
     eager = frozen["experiment"] in (*WARM_LAYOUT_PROFILES, *EAGER_TRAINING_PROFILES)
     manifest = (FC2_PAD_SNAPSHOT[2] if frozen["experiment"] in FC2_PAD_PROFILES
                 else UPDATE2_EAGER_SNAPSHOT[2] if eager else POST_COMBINE_MANIFEST)
-    if frozen["experiment"] in (VPP2_FC2_PAD_REPRO, *FC2_QUIET_PROFILES):
+    if frozen["experiment"] in (VPP2_FC2_PAD_REPRO, *FC2_QUIET_PROFILES, *FC2_COLD_SCREENS):
         manifest = frozen["source_snapshot"]["manifest_sha256"]  # timing_screen_profile pinned this value.
     rank = int(os.environ["RANK"])
+    image_parity = frozen["experiment"] == FC2_IMAGE_PARITY
+    primus_perf = frozen["experiment"] in FC2_PRIMUS_PROFILES
+    parity = frozen["experiment"] == FC2_STREAM_WAIT_PARITY or image_parity
+    stream_only = FC2_STREAM_WAIT_FLAG in argv
     execution_env = experiment_inputs.declared_execution_environment(frozen) | experiment_inputs.gemm_environment(
         frozen, output, rank
     )
     if (argv != frozen["args"] or entrypoint != frozen["entrypoint"]
             or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
-            or (eager and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
-            or (frozen["experiment"] in FC2_QUIET_PROFILES and "TORCH_LOGS" in os.environ)
+            or ((eager or frozen["experiment"] in FC2_COLD_SCREENS) and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
+            or (frozen["experiment"] in (*FC2_QUIET_PROFILES, *FC2_COLD_SCREENS) and "TORCH_LOGS" in os.environ)
             or int(os.environ["WORLD_SIZE"]) != WORLD
             or sha256(Path("/apertus/source/manifest.json")) != manifest):
         raise ValueError("live and frozen timing screen inputs disagree")
@@ -5450,6 +5852,12 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
     seed = prewarm_ck(output, rank, emit)
     finder = install_kda_release()
     observer = {}
+    numerics = dict(rank=rank, host=socket.gethostname().split(".", 1)[0], stream_only=stream_only, updates=[])
+    if image_parity:
+        numerics["image"] = frozen["image"]["sha256"]
+
+    def persist(update, data):
+        write_json(output / f"image-parity-rank-{rank}-update-{update}.json", data)
     stream_workspaces = frozen["experiment"] in STREAM_WORKSPACE_PROFILES
     stall_capture = frozen["experiment"] in STALL_CAPTURE_PROFILES
     trace_file = (output / f"update2-progress-rank-{rank}.jsonl").open("x") if diagnostic else nullcontext()
@@ -5532,6 +5940,8 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
                     cuda.reset_peak_memory_stats()  # The next allocator sample then holds that update's peaks.
                     memory_mark(output, rank, "after_empty_cache", update)
 
+            if parity:
+                install_p2p_parity(training, numerics, stream_only, persist if image_parity else None)
             observer["updates"] = timing_update_counter(
                 training, get_args, get_rerun_state_machine, steps, trace,
                 on_update=record_allocator if frozen["experiment"] in (*VPP4_PROFILES, *VPP2_FITS) else None,
@@ -5545,8 +5955,18 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
             evidence = verify_kda_release_imports()
             import torch
 
+            if parity:
+                # Outside every sampled update; ensure the final device work has drained.
+                torch.cuda.synchronize()
+            if image_parity:
+                numerics["components"] = image_parity_components(numerics["image"], rank, live=True)
+            components = image_parity_components(PRIMUS268_IMAGE, rank, live=True) if primus_perf else None
             torch.distributed.destroy_process_group()
+            if parity:
+                write_json(output / f"p2p-parity-rank-{rank}.json", numerics)
             receipt = dict(rank=rank, ck=ck, kda=evidence, updates=observer["updates"]())
+            if primus_perf:
+                receipt["components"] = components
             if execution_env:
                 receipt["execution_environment"] = {k: os.environ.get(k) for k in execution_env}
             if stream_workspaces:
@@ -5621,11 +6041,29 @@ def check_timing_screen(run):
     steps = int(option(frozen["args"], "--train-iters"))
     generation = frozen["cache"].get("generation")
     diagnostic = frozen["experiment"] in UPDATE2_DIAGNOSTICS
-    quiet_fc2 = frozen["experiment"] in FC2_QUIET_PROFILES
+    stream_wait = frozen["experiment"] in FC2_STREAM_WAIT_PROFILES
+    image_parity = frozen["experiment"] == FC2_IMAGE_PARITY
+    primus_perf = frozen["experiment"] in FC2_PRIMUS_PROFILES
+    image = frozen["image"]["sha256"] if image_parity else None
+    parity = frozen["experiment"] == FC2_STREAM_WAIT_PARITY or image_parity
+    policy = FC2_STREAM_WAIT_FLAG in frozen["args"]
+    quiet_fc2 = frozen["experiment"] in (*FC2_QUIET_PROFILES, *FC2_COLD_SCREENS)
     unbatched = frozen["experiment"] == FC2_UNBATCHED
+    forced = frozen["experiment"] in FC2_PRIMUS_FORCED_PROFILES
     performance = frozen["experiment"] in PERFORMANCE_PROFILES
-    if unbatched:
+    if image_parity:
+        scope = "four-update stock-batched image qualification arm; offline pair comparison required"
+    elif frozen["experiment"] == FC2_PRIMUS_SEED:
+        scope = "four-update cold Primus 26.8 cache seed; not throughput"
+    elif parity:
+        scope = "four-update P2P numerics arm; offline pair comparison required"
+    elif stream_wait:
+        scope = "four-update single-arm batched P2P stream-wait smoke; not parity or throughput"
+    elif unbatched:
         scope = "unbatched FC2 result for updates 11–26 against job 789768; not parity or throughput qualification"
+    elif forced:
+        layout = "layer-37 candidate" if frozen["experiment"] == FC2_PRIMUS_LAYER37 else "801165 layout control"
+        scope = f"26-update forced-balanced {layout}; not a parity or repeatability result"
     elif performance:
         scope = "first unprofiled 60-update warm measurement; repeat required for qualification"
     elif frozen["experiment"] == UPDATE2_EAGER_SEED:
@@ -5676,7 +6114,9 @@ def check_timing_screen(run):
                     for node in range(WORLD // 4)]
         verify_ck_handoffs(handoffs)
         if quiet_fc2 or frozen["experiment"] == VPP2_FC2_PAD_REPRO:
-            hosts = sorted(row["hostname"].split(".", 1)[0] for row in handoffs)
+            hosts = [row["hostname"].split(".", 1)[0] for row in handoffs]
+            if not (stream_wait or image_parity or primus_perf):
+                hosts.sort()
             if hosts != FC2_PAD_REPRO_HOSTS.split(","):
                 raise ValueError("777846 reproduction ran on a different host set")
             result["hosts"] = hosts
@@ -5684,13 +6124,25 @@ def check_timing_screen(run):
             raise ValueError("unexpected checkpoint output")
         if sha256(run / "auxiliary.py") != KDA_RELEASE["sha256"]:
             raise ValueError("retained KDA module bytes changed")
-        if frozen["experiment"] in (*WARM_LAYOUT_PROFILES, *EAGER_TRAINING_PROFILES):
+        if frozen["experiment"] in (*WARM_LAYOUT_PROFILES, *EAGER_TRAINING_PROFILES, *FC2_COLD_SCREENS):
             rank0_log = (output / "rank-0.log").read_text(errors="replace")
             eager_logged = "> requesting eager NCCL initialization with a bound GPU" in rank0_log
             if eager_logged != (frozen["experiment"] not in LAZY_NCCL_PROFILES):
                 raise ValueError("eager NCCL startup evidence does not match the profile")
             if unbatched and re.findall(r"(?m)^\s*overlap_p2p_comm\s+\.+\s+(\S+)\s*$", rank0_log) != ["True"]:
                 raise ValueError("unbatched FC2 run did not report stock pipeline overlap")
+            if stream_wait:
+                for flag, expected in (("batch_p2p_stream_wait_only", str(policy)), ("overlap_p2p_comm", "False")):
+                    if re.findall(rf"(?m)^\s*{flag}\s+\.+\s+(\S+)\s*$", rank0_log) != [expected]:
+                        raise ValueError(f"stream-wait FC2 run did not report {flag}={expected}")
+            if (image_parity or primus_perf) and re.findall(
+                r"(?m)^\s*overlap_p2p_comm\s+\.+\s+(\S+)\s*$", rank0_log
+            ) != ["False"]:
+                raise ValueError("FC2 image run did not report stock batched pipeline communication")
+            if forced and re.findall(
+                r"(?m)^\s*moe_router_force_load_balancing\s+\.+\s+(\S+)\s*$", rank0_log
+            ) != ["True"]:
+                raise ValueError("26-update screen did not report forced-balanced routing")
             if any(not (output / f"buddyinfo-{rank}.txt").stat().st_size for rank in range(0, WORLD, 4)):
                 raise ValueError("missing node startup telemetry")
         hydrated = []
@@ -5715,6 +6167,12 @@ def check_timing_screen(run):
                     raise ValueError(f"rank {rank} execution inputs differ from frozen inputs")
             text = (output / f"rank-{rank}.log").read_text(errors="replace")
             verify_ck_rank(receipt["ck"], text, rank, handoffs[rank // 4])
+            if parity:
+                p2p_parity_rank(output, rank, policy, hosts, image)
+            if primus_perf and receipt.get("components") != image_parity_components(PRIMUS268_IMAGE, rank):
+                raise ValueError(f"Primus component provenance mismatch on rank {rank}")
+            if (image_parity or primus_perf) and not re.search(r"UCCL_EP_TRANSPORT=cxi initialized", text):
+                raise ValueError(f"missing native UCCL/CXI initialization on rank {rank}")
             if frozen["experiment"] in (*VPP4_PROFILES, *VPP2_FITS):
                 for update in range(1, steps + 1):
                     allocator = json.loads((output / f"allocator-update-{update}-rank-{rank}.json").read_text())
@@ -5735,7 +6193,8 @@ def check_timing_screen(run):
             if generation:
                 row = json.loads((output / f"cache-hydration-rank-{rank}.json").read_text())
                 if (row.pop("rank") != rank or row["generation"] != generation
-                        or ((performance or frozen["experiment"] in (UPDATE2_EAGER, *WARM_LAYOUT_PROFILES))
+                        or (primus_perf and row["sha256"] != FC2_PRIMUS_PAYLOAD)
+                        or (not primus_perf and (performance or frozen["experiment"] in (UPDATE2_EAGER, *WARM_LAYOUT_PROFILES))
                             and row["sha256"] != (FC2_QUIET_PAYLOAD if quiet_fc2
                                                   else FC2_PAD_PAYLOAD if frozen["experiment"] in FC2_PAD_PROFILES
                                                   else UPDATE2_EAGER_PAYLOAD))
@@ -5748,7 +6207,7 @@ def check_timing_screen(run):
             result["cache_hydration"] = dict(hydrated[0], ranks=len(hydrated))
         rows = timing_screen_samples(text, steps)  # Megatron logs iterations on the last rank.
         if performance:
-            result["performance_windows"] = performance_windows(rows, early_only=unbatched)
+            result["performance_windows"] = performance_windows(rows, early_only=unbatched or forced)
         later = [row["seconds"] for row in rows[1:]]
         if frozen["experiment"] == VPP2_FC2_PAD_REPRO:
             result["comparison_777846"] = dict(cold_updates=rows[:2], settled_updates=rows[2:],
@@ -5760,6 +6219,10 @@ def check_timing_screen(run):
                           traces=profile_artifacts(output, profile_ranks(frozen["experiment"])))
         if frozen["experiment"] in CALL_TIMER_PROFILES:
             result["call_timing"] = call_timing_artifacts(output)
+        if parity:
+            result["p2p_parity"] = dict(stream_only=policy, ranks=WORLD)
+            if image_parity:
+                result["p2p_parity"]["image"] = image
         result.update(status="passed", ranks=WORLD, updates=rows)
     except Exception as exc:
         result["error"] = str(exc)
@@ -6159,8 +6622,16 @@ if __name__ == "__main__":
         with Path(sys.argv[4]).open("x") as stream:
             json.dump(report, stream, indent=2)
             stream.write("\n")
+    elif sys.argv[1:2] in (["compare-p2p"], ["compare-images"]) and len(sys.argv) == 5:
+        report = compare_p2p_pair(Path(sys.argv[2]), Path(sys.argv[3]))
+        if (sys.argv[1] == "compare-images") != ("images" in report):
+            raise SystemExit("comparison kind differs from the resolved plans")
+        with Path(sys.argv[4]).open("x") as stream:
+            json.dump(report, stream, indent=2, allow_nan=False)
+            stream.write("\n")
+        sys.exit(0 if report["status"] == "passed" else 1)
     elif (sys.argv[1:2] == ["ck-prewarm-worker"] and len(sys.argv) == 3
           and os.environ.get(CK_PREWARM) == CK_NODE_VERIFIED):
         ck_prewarm_worker(Path(sys.argv[2]))
     else:
-        raise SystemExit("expected train, check, compare-post-combine, or an enabled CK prewarm worker")
+        raise SystemExit("expected train, check, compare-post-combine, compare-p2p, compare-images, or a CK prewarm worker")

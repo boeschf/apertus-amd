@@ -1,8 +1,12 @@
 # Apertus performance measurements
 
+The [Chonk optimization backlog](CHONK-OPTIMIZATIONS.md) tracks current priorities and the width-3584 RMSNorm investigation.
+
 ## Measurement rules
 
 Keep model geometry, optimizer, sequence length, global batch, parallel layout, source, image, and communication settings fixed within each comparison.
+Use fixed-seed forced-balanced routing by default for Chonk performance benchmarks; non-forced routing is an explicit exception for a stated measurement goal.
+Do not mix routing modes within a performance pair unless routing itself is the variable being tested.
 Record every intentional change in an explicit experiment input.
 Change one runtime optimization at a time, including its required source backport, and compare it against the preceding accepted configuration.
 The agreed UCCL upgrade and AITER image-cache seed share one candidate image build; their selected execution paths and component checks remain explicit.
@@ -248,8 +252,9 @@ This plan does not itself submit GPU jobs or grant unlimited allocations or retr
 | E: pipeline communication | Review the existing overlap consumer and isolate the even-PP communicator-split hypothesis. | Consumer/endpoint/lifetime map and a default-off PP4/VPP2 test proposal. | Separate schedule correctness and completion checks; no bundled EP/backend or wait-removal changes. |
 
 Use parallel CPU preparation freely within these ownership boundaries.
-Use `cscs` for ready component jobs and general `mi300` for full-model training, subject to the combined 16-node cap.
-A 16-node training allocation leaves no capacity for a concurrent investigation GPU job; CPU work may continue in parallel.
+Prefer eligible exclusive `cscs` allocations when available.
+The user permanently lifted the combined 16-node investigation cap on 2026-12-10, including across reservation and general `mi300` allocations.
+This does not change an experiment's approved geometry or its placement requirements.
 Keep the two matched training arms sequential and never share benchmark GPUs, private caches or mutable source trees between tracks.
 If nodes or review capacity are limited, prioritize UCCL training, then the first qualified GEMM or activation component.
 The coordinator reports progress about every five minutes during execution and reports blockers sooner.
@@ -359,7 +364,8 @@ Existing communication warmup consumers must not be duplicated.
 ### Release and stop rules
 
 Each GPU proposal requires focused CPU checks, explicit experiment inputs, immutable source/image/tooling identity, fresh placement review and bounded resources.
-The user grants standing approval for in-scope runs within the combined 16-node cap; check existing and pending investigation requests before submission to prevent excess overlap.
+Obtain explicit approval for each exact outside-sandbox launch and separate permission before queueing on occupied pinned hosts.
+Check scheduler eligibility and host availability without applying the former investigation cap.
 Give each component proposal a stated case count, numerical/compiler requirements, timing schedule, success rule and maximum attempts before using GPUs.
 New failures stop that candidate for review; independent ready tracks may continue without automatic retries or budget growth.
 After a component win, test the real import/dispatch, recomputation and parameter/checkpoint behavior, then run a separate full-model comparison.

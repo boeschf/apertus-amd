@@ -1,0 +1,175 @@
+"""Keep the Primus refresh review recipe an image-only workload comparison."""
+
+from copy import deepcopy
+import json
+from pathlib import Path
+import runpy
+import tomllib
+
+import pytest
+
+from apertus_amd import cache, runtime
+from apertus_amd.config import resolve
+
+
+ROOT = Path(__file__).resolve().parents[1]
+OLD = ROOT / "experiments/chonk-vpp2-fc2pad-quiet-perf-m804dfd1abd3c-i910bfcf936d3"
+NEW = ROOT / "experiments/chonk-vpp2-fc2pad-quiet-perf-m07e5bd2a4001-ic6430be1510f"
+V = runpy.run_path(ROOT / "experiments/validation/chonk_fnuz_oom.py")
+
+
+def test_primus_recipe_keeps_workload():
+    old, new = [tomllib.loads((p / "experiment.toml").read_text()) for p in (OLD, NEW)]
+    assert new["source"]["commit"] == "07e5bd2a400162d5a5f9e78253ec398fd59af90d"
+    assert new["image"]["sha256"] == "c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868"
+    new["source"]["commit"] = old["source"]["commit"]
+    new["image"]["sha256"] = old["image"]["sha256"]
+    assert new == old
+
+
+def planned_pair():
+    p = resolve(ROOT / "experiments" / V["FC2_IMAGE_PARITY"], site=ROOT / "config.toml", submit=True,
+                reservation="cscs", nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True, cpus_per_task=48,
+                cpu_bind="map_ldom:0,1,2,3", time="01:45:00", cache_mode="cold")
+    p["source_snapshot"] = dict(zip(("tree", "sha256", "manifest_sha256"), V["FC2_SIGNED_SNAPSHOT"], strict=True))
+    q = deepcopy(p)
+    for key in ("image_path", "registry_image_path"):
+        q[key] = q[key].replace(V["CK_IMAGE"], V["PRIMUS268_IMAGE"])
+    q["image"]["sha256"] = V["PRIMUS268_IMAGE"]
+    return p, q
+
+
+def test_image_parity_admits_only_stock_signed_matched_pair():
+    old, new = planned_pair()
+    V["verify_image_pair"](old, new)
+    old_args = tomllib.loads((OLD / "experiment.toml").read_text())["args"]
+    old_args[old_args.index("--train-iters") + 1] = "4"
+    assert old["args"] == new["args"] == old_args
+    for key in ("args", "environment", "source_snapshot", "tooling", "cache"):
+        changed = deepcopy(new)
+        if key == "args":
+            changed[key].append(V["FC2_STREAM_WAIT_FLAG"])
+        else:
+            changed.setdefault(key, {})["mismatch"] = True
+        with pytest.raises(ValueError):
+            V["verify_image_pair"](old, changed)
+    with pytest.raises(ValueError):
+        V["verify_p2p_pair"](old, new)
+
+
+def test_primus_seed_and_warm_timing_have_identical_cache_identity():
+    snapshot = dict(zip(("tree", "sha256", "manifest_sha256"), V["FC2_SIGNED_SNAPSHOT"], strict=True))
+    resources = dict(site=ROOT / "config.toml", submit=True, reservation="cscs",
+                     nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True, cpus_per_task=48,
+                     cpu_bind="map_ldom:0,1,2,3")
+    seed = resolve(ROOT / "experiments" / V["FC2_PRIMUS_SEED"], **resources,
+                   time=V["PROFILE_TIME"], cache_mode="cold")
+    warm = resolve(NEW, **resources, time=V["EAGER_PERFORMANCE_TIME"],
+                   cache_mode="warm", cache_generation=V["FC2_PRIMUS_GENERATION"])
+    for plan in (seed, warm):
+        plan["source_snapshot"] = snapshot
+        assert V["timing_screen_profile"](plan)
+        assert plan["environment"]["NCCL_P2P_DISABLE"] == "0"
+    assert seed["args"] == ["4" if i == warm["args"].index("--train-iters") + 1 else a
+                            for i, a in enumerate(warm["args"])]
+    descriptors = [runtime.compiler_cache_descriptor(plan, "gfx942:sramecc+:xnack-")
+                   for plan in (seed, warm)]
+    assert descriptors[0] == descriptors[1]
+    assert cache.identity(descriptors[0]) == "554e29026be135118e6c844ab1ba8de1826a4ae3c31db2ad542da2fb2efdf4ea"
+    for plan in (seed, warm):
+        changed = deepcopy(plan)
+        changed["environment"]["NCCL_P2P_DISABLE"] = "1"
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](changed)
+    for cache_change in ({"mode": "cold", "generation": None}, {"generation": "a" * 64}):
+        changed = deepcopy(warm)
+        changed["cache"].update(cache_change)
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](changed)
+
+
+def test_layer37_screen_pins_layout_routing_and_warm_cache():
+    candidate = resolve(ROOT / "experiments" / V["FC2_PRIMUS_LAYER37"],
+                        site=ROOT / "config.toml", submit=True, reservation="cscs",
+                        nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True, cpus_per_task=48,
+                        cpu_bind="map_ldom:0,1,2,3", time="03:00:00",
+                        cache_mode="warm", cache_generation=V["FC2_PRIMUS_GENERATION"])
+    candidate["source_snapshot"] = dict(zip(
+        ("tree", "sha256", "manifest_sha256"), V["FC2_SIGNED_SNAPSHOT"], strict=True
+    ))
+    assert V["timing_screen_profile"](candidate)
+    assert "--moe-router-force-load-balancing" in candidate["args"]
+    assert "--no-overlap-p2p-communication" in candidate["args"]
+    layout = candidate["args"][candidate["args"].index("--pipeline-model-parallel-layout") + 1]
+    chunks = [part.count("t") for part in layout.split("|")]
+    assert chunks == [4, 4, 5, 5, 6, 6, 7, 5]
+    assert sum(chunks[:7]) == 37 and layout.endswith("L")
+    descriptor = runtime.compiler_cache_descriptor(candidate, "gfx942:sramecc+:xnack-")
+    assert cache.identity(descriptor) == "554e29026be135118e6c844ab1ba8de1826a4ae3c31db2ad542da2fb2efdf4ea"
+
+    for flag in ("--moe-router-force-load-balancing", "--no-overlap-p2p-communication"):
+        changed = deepcopy(candidate)
+        changed["args"].remove(flag)
+        with pytest.raises(ValueError, match="unexpected quiet FC2"):
+            V["timing_screen_profile"](changed)
+    changed = deepcopy(candidate)
+    changed["args"][changed["args"].index("--pipeline-model-parallel-layout") + 1] = layout.replace(
+        "|ttttttt|tttttL", "|tttttt|ttttttL"
+    )
+    with pytest.raises(ValueError, match="unexpected quiet FC2"):
+        V["timing_screen_profile"](changed)
+    rows = [dict(update=i, seconds=150, tokens_per_second_per_gpu=262144 / 150) for i in range(1, 27)]
+    assert list(V["performance_windows"](rows, early_only=True)) == ["11-26"]
+
+
+def test_forced_801165_control_matches_layer37_screen_except_layout():
+    def resolve_arm(name):
+        result = resolve(ROOT / "experiments" / name, site=ROOT / "config.toml", submit=True,
+                         reservation="cscs", nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True,
+                         cpus_per_task=48, cpu_bind="map_ldom:0,1,2,3", time="03:00:00",
+                         cache_mode="warm", cache_generation=V["FC2_PRIMUS_GENERATION"])
+        result["source_snapshot"] = dict(zip(
+            ("tree", "sha256", "manifest_sha256"), V["FC2_SIGNED_SNAPSHOT"], strict=True
+        ))
+        assert V["timing_screen_profile"](result)
+        return result
+
+    control = resolve_arm(V["FC2_PRIMUS_FORCED_CONTROL"])
+    candidate = resolve_arm(V["FC2_PRIMUS_LAYER37"])
+    historical_args = tomllib.loads((NEW / "experiment.toml").read_text())["args"]
+    index = control["args"].index("--pipeline-model-parallel-layout") + 1
+    assert control["args"][index] == historical_args[historical_args.index("--pipeline-model-parallel-layout") + 1]
+    assert control["args"][index] != candidate["args"][index]
+    assert all(control[key] == candidate[key] for key in control.keys() - {"args", "experiment"})
+    control["args"][index] = candidate["args"][index]
+    assert control["args"] == candidate["args"]
+    with pytest.raises(ValueError, match="unexpected quiet FC2"):
+        V["timing_screen_profile"](control)
+
+
+def test_image_parity_requires_final_identity_and_each_incremental_sample(tmp_path):
+    rank = 0
+    hosts = V["FC2_PAD_REPRO_HOSTS"].split(",")
+    image = V["PRIMUS268_IMAGE"]
+    names = ["0/module.self_attention.weight", "1/module.router.weight", "1/module.experts.linear_fc2.weight0"]
+    def samples(dtype):
+        return {"tensors": [[key, dtype, [2]] for key in names], "values": [1] * 6}
+    initial = samples("torch.bfloat16")
+    def write(path, value):
+        (tmp_path / path).write_text(json.dumps(value))
+    write("image-parity-rank-0-update-0.json", initial)
+    step = {"loss": {}, "grad_norm": 1.0, "delayed_counts": [{}, {"128": 160}],
+            "grads": samples("torch.float32"), "weights": initial}
+    for update in (1, 2, 3, 4):
+        write(f"image-parity-rank-0-update-{update}.json", dict(step, update=update))
+    receipt = dict(rank=rank, host=hosts[0], stream_only=False, image=image, initial=0,
+                   updates=[1, 2, 3, 4], components=V["image_parity_components"](image, rank))
+    with pytest.raises(FileNotFoundError):
+        V["p2p_parity_rank"](tmp_path, rank, False, hosts, image)
+    write("p2p-parity-rank-0.json", receipt)
+    assert V["p2p_parity_rank"](tmp_path, rank, False, hosts, image)["initial"] == initial
+    with pytest.raises(ValueError, match="image identity"):
+        V["p2p_parity_rank"](tmp_path, rank, False, hosts, V["CK_IMAGE"])
+    (tmp_path / "image-parity-rank-0-update-2.json").unlink()
+    with pytest.raises(FileNotFoundError):
+        V["p2p_parity_rank"](tmp_path, rank, False, hosts, image)

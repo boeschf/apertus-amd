@@ -1,0 +1,48 @@
+# Two-node CXI benchmark; override to one node for the matched intra-node test.
+nodes = 2
+
+[image]
+store = "apertus-amd-images"
+sha256 = "c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868"
+
+[environment]
+OMP_NUM_THREADS = "1"
+NCCL_DEBUG = "WARN"
+FI_LOG_LEVEL = "warn"
+OFI_NCCL_PROTOCOL = "SENDRECV"
+NCCL_CROSS_NIC = "0"
+NCCL_PXN_DISABLE = "1"
+NCCL_NET_GDR_LEVEL = "PHB"
+NCCL_NET_FORCE_FLUSH = "1"
+HSA_ENABLE_IPC_MODE_LEGACY = "1"
+NCCL_P2P_LEVEL = "SYS"
+NCCL_MAX_NCHANNELS = "16"
+NCCL_MAX_P2P_NCHANNELS = "16"
+NCCL_RUNTIME_CONNECT = "0"
+
+[procedure]
+kind = "commands"
+timeout = 180
+validation = "../validation/apertus2_primus268_rccl.py"
+commands = [
+  # Separate diagnostic all-reduces, not timing samples.
+  ["python3", "-u", "/apertus/validation.py", "route", "1", "all_reduce_perf", "64M", "5", "2"],
+  ["python3", "-u", "/apertus/validation.py", "route", "0", "all_reduce_perf", "64M", "5", "2"],
+  # Timed correctness-checked ABBA blocks, where A is the image default (disabled).
+  ["python3", "-u", "/apertus/validation.py", "timed", "1", "all_reduce_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "0", "all_reduce_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "0", "all_reduce_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "1", "all_reduce_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "1", "alltoall_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "0", "alltoall_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "0", "alltoall_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "1", "alltoall_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "1", "alltoallv_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "0", "alltoallv_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "0", "alltoallv_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "1", "alltoallv_perf", "64M", "20", "5"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "1", "sendrecv_perf", "64M", "100", "10"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "0", "sendrecv_perf", "64M", "100", "10"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "0", "sendrecv_perf", "64M", "100", "10"],
+  ["python3", "-u", "/apertus/validation.py", "timed", "1", "sendrecv_perf", "64M", "100", "10"],
+]

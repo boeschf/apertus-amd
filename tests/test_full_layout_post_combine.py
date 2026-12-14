@@ -400,6 +400,29 @@ def test_timing_screen_retains_slow_samples_and_rejects_bad_records():
             parse("\n".join(bad))
 
 
+def test_fc2_stream_wait_smoke_is_a_bounded_nonpublishing_probe():
+    name = V["FC2_STREAM_WAIT"]
+    p = plan(ROOT / "experiments" / name, site=ROOT / "config.toml", submit=True,
+             cache_mode="cold", cache_image=True, cpus_per_task=48, time=V["PROFILE_TIME"],
+             cpu_bind="map_ldom:0,1,2,3", reservation="cscs", nodelist=V["FC2_PAD_REPRO_HOSTS"])
+    assert p["phases"] == [{"name": "probe", "output": "/apertus/output", "extra_args": []}]
+    assert p["procedure"]["kind"] == "probe"
+    assert p["cache"]["mode"] == "cold" and "generation" not in p["cache"]
+    p["source_snapshot"] = dict(zip(
+        ("tree", "sha256", "manifest_sha256"), V["FC2_STREAM_WAIT_SNAPSHOT"], strict=True
+    ))
+    assert V["timing_screen_profile"](p)
+    for flag in (V["FC2_STREAM_WAIT_FLAG"], V["BATCHED_P2P_FLAG"]):
+        changed = deepcopy(p)
+        changed["args"].remove(flag)
+        with pytest.raises(ValueError, match="stream-wait FC2 smoke|quiet FC2"):
+            V["timing_screen_profile"](changed)
+    changed = deepcopy(p)
+    changed["cache"]["generation"] = V["FC2_QUIET_GENERATION"]
+    with pytest.raises(ValueError, match="quiet FC2"):
+        V["timing_screen_profile"](changed)
+
+
 def test_performance_windows_keep_both_endpoints_and_slow_samples():
     slow = {11: 1200, 26: 1000, 45: 1400, 60: 1300}
     lines = [timing_sample(i, slow.get(i, 500), steps=60) for i in range(1, 61)]

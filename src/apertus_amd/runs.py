@@ -182,9 +182,11 @@ def native_steps(value: dict, directory: Path, command: list[str], env: dict, la
         raise ValueError(f"native command failed; retained run: {directory}")
 
 
-def run(value: dict, checkout: Path | None = None) -> Path:
-    """Prepare once, then submit once or execute in an explicitly selected allocation."""
+def run(value: dict, checkout: Path | None = None, *, prepare_only: bool = False) -> Path:
+    """Freeze a run, optionally stopping before any scheduler invocation for review."""
     require_launchable(value)
+    if prepare_only and not value["launch"]["submit"]:
+        raise ValueError("prepare-only requires a batch plan")
     root = Path(value["data_root"])
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     directory = root / "runs" / value["experiment"] / run_id
@@ -244,6 +246,8 @@ def run(value: dict, checkout: Path | None = None) -> Path:
         if value["launch"]["submit"]:
             script = directory / "job.sh"
             script.write_text(batch_script(value, directory))
+            if prepare_only:
+                return directory
             command = ["sbatch", "--parsable", str(script)]
             # Keep intent on ambiguous interruption; never retry sbatch automatically.
             write_json(directory / "launch.json", {"status": "submitting", "command": command, "run_id": run_id})

@@ -1,0 +1,166 @@
+# Chonk optimization backlog
+
+This is the living decision log for native KDA Chonk on MI300A; update the status, evidence, and next decision in each row after a result.
+Use [PERFORMANCE.md](PERFORMANCE.md) for measurement policy and [EXPERIMENTS.md](EXPERIMENTS.md) for run recipes and historical results.
+
+## Control
+
+[Job `801165`](../artifacts/investigations/chonk-primus268-image-ab/README.md#first-standalone-warm-result-801165) is the standalone warm reference: 16 nodes / 64 MI300As, **1,676.42 tokens/s/GPU (156.37 s/update)** over updates **11–26** and **1,665.12 (157.43 s/update)** over **45–60**.
+It used signed Megatron and FLA, Primus 26.8 image `c6430be1510f…`, S4096/MBS2/GBS4096, normal histogram routing, and PP4/VPP2/EP16.
+Do not treat it as a matched image speedup or a resolution of the failed image parity check.
+Use fixed-seed **forced-balanced routing** by default in Chonk performance benchmarks; non-forced routing is an explicitly justified exception, not another arm of an optimization comparison.
+`801165` remains historical normal-routing context, not a matched control for the forced-balanced series.
+
+Hold stock blocking batched PP, eager RCCL, `NCCL_P2P_DISABLE=0`, CXI, EP/grad-reduce overlap, delayed wgrad, and the current lifetime protections fixed except for the single change under test.
+Preserve native E4M3FNUZ in the six expert GEMMs and forward dispatch, BF16 resident weights and reverse communication, and FP32 main gradients, expert wgrad, and router-probability gradients.
+Keep profiling separate from uninstrumented throughput, and retain every sample in the matched warm 11–26 and 45–60 windows.
+
+## Backlog
+
+| ID | Opportunity | Status and next decision |
+|---|---|---|
+| 1 | **Width-3584 RMSNorm** | **Low priority as a standalone kernel.** [Historical attribution](#1-width-3584-rmsnorm) found a small general-kernel share on Primus-based image 910. Confirm it in the stage/EP profile rather than allocating a dedicated run. |
+| 2 | **Pipeline stage and virtual-chunk balance** | [One specific boundary candidate](#2-pipeline-stage-and-virtual-chunk-balance): shift layer 37 out of the LM-head chunk if a forced-balanced profile shows PP3 repeatedly limiting throughput and PP2 can take the work. No generic layout sweep or VPP4 rerun. |
+| 3 | **UCCL EP dispatch/combine** | [Knob inventory](#3-uccl-ep-tuning-knobs): start with the shared SM/channel count, then isolate token chunking or proxy queue depth if warranted. Separate late peer arrival, actual transfer, and compute contention under fixed forced-balanced routing. |
+| 4 | **Async pipeline P2P** | Old variants parked: async batching failed training parity, stock unbatched overlap slowed the partial window and OOMed, and stream-wait-only OOMed before parity finished. Review a new design with producer/consumer ordering, storage lifetime, and final drain; consider directional communicators independently only when the trace justifies them. |
+| 5 | **LM head and cross-entropy** | Keep token chunking (isolated incremental peak **9.24→4.06 GiB**). Measure final-stage projection/replay and logits traffic; consider chunk-size or fused loss/backward changes without restoring the dense allocation. |
+| 6 | **Less recomputation** | Price FC1 replay, local post-combine projection/add replay, and KDA/QKV/shared-expert recomputes independently. Post-combine replay is local, not another EP exchange. Spend memory only where worst-rank and NUMA headroom support it. |
+| 7 | **Exact-shape GEMMs** | Keep the bitwise-checked FC2 `1920→2048` padding. Tune specific exposed dense/latent/head or ragged expert cases the current tables do not cover; don’t repeat the slower grouped-Triton selector or infer end-to-end gain from isolated kernels. |
+| 8 | **KDA and global attention** | Attribute short-convolution backward, recurrence, and packing separately. Consider convolution-copy removal or internal `11036→11040` stride padding without changing model/checkpoint shapes. Treat head-dim-128 Q/K norm as its own experiment, and require an actual kernel change for global attention. |
+| 9 | **SSSGLU, routing, and permutation** | Preserve routing decisions and FP32 probability gradients. Resolve the earlier weighted SSSGLU compiler-specialization failure before timing. Keep the unproven output-gate fusion parked. |
+| 10 | **Optimizer, accumulation, and launches** | Measure `md_decoupling`/Muon, grad-reduce drain, and FP32 accumulation adds. Consider workspace reuse or batched same-shape updates before reopening fused accumulation. Consider partial graph capture only if traces expose CPU launch gaps in stable compute regions. |
+
+Current order: attribute **2/3**, include **1** in that profile, and choose the largest exposed opportunity among stage balance, the LM head, and EP.
+Design review for **4** can proceed independently, but this backlog does not authorize a launch.
+
+## 1. Width-3584 RMSNorm
+
+**Identity check.** The Primus reference logs TE general RMSNorm for hidden size 3584, BF16 input/weight/output, and FP32 compute.
+The signed recipe uses sandwich RMSNorm and selective `layernorm` recompute, with fused residual RMSNorm disabled.
+At S4096/MBS2/TP1/CP1 the nominal full-hidden activation has 8,192 rows of width 3,584; verify actual layouts and call sites before benchmarking an isolated replacement.
+The head-dim-128 Q/K norm and any KDA-internal norm are distinct paths; neither the hipBLASLt table nor Torch TunableOp tunes these TE normalization kernels.
+
+**First measurement.** Reprocessed the four retained ROCprof CSVs from [job `775686`, update 4](../artifacts/experiment-data/runs/chonk-native-fnuz-eager-rocprof-update4-i910bfcf936d3/20261203T155655Z-f38a8594/output/rocprof/) with [`chonk_rmsnorm_trace.py`](validation/chonk_rmsnorm_trace.py).
+Both image 910 and the refreshed image used for `801165` are Primus-based and log the same TE general RMSNorm fallback.
+The historical trace used the same S4096/MBS2/GBS4096 geometry and stage layout, but an earlier unpadded source, forced-balanced routing, and profiler instrumentation.
+The historical logs identify the width-3584 general fallback; the CSV distinguishes TE’s general family from the tuned family but does not carry runtime tensor dimensions or per-module attribution.
+The `8192` and `4096` template traits in the general forward/backward symbols are not runtime hidden sizes.
+
+| Stage / rank | General fwd / bwd / finalize calls | Fwd / bwd / finalize summed seconds | General union | Share of GPU dispatch span |
+|---|---:|---:|---:|---:|
+| PP0 / 0 | 5,760 / 4,096 / 4,096 | 0.671 / 0.738 / 0.348 | 1.757 s | 0.68% |
+| PP1 / 16 | 8,448 / 5,632 / 5,632 | 1.080 / 1.308 / 0.465 | 2.849 s | 1.10% |
+| PP2 / 32 | 9,216 / 6,144 / 6,144 | 1.188 / 1.313 / 0.543 | 3.018 s | 1.16% |
+| PP3 / 48 | 8,576 / 5,760 / 5,760 | 1.109 / 1.270 / 0.518 | 2.877 s | 1.11% |
+
+The denominator is the approximately 259.30-second span from first GPU dispatch start to last dispatch end on each rank.
+The union counts overlapping general norm dispatches once; it is **not** exposed critical-path time, an end-to-end speedup prediction, or a bound on a wider fusion that also changes copies or other kernels.
+A hypothetical 2× kernel speedup would save roughly 0.34–0.58% of the historical dispatch span if the observed norm time were fully exposed; the end-to-end gain could be smaller or unmeasurable.
+Backward plus its weight-gradient finalizer account for roughly 61–62% of the general-family summed time, so a forward-only microbenchmark would miss most of the observed work.
+The excess forward calls are consistent with replay but the unannotated CSV does not assign them to specific sites.
+
+Reproduce the table locally with the standard-library analyzer:
+
+```bash
+trace_dir=artifacts/experiment-data/runs/chonk-native-fnuz-eager-rocprof-update4-i910bfcf936d3/20261203T155655Z-f38a8594/output/rocprof
+uv run --locked python experiments/validation/chonk_rmsnorm_trace.py "$trace_dir"/rank-{0,16,32,48}/*_kernel_trace.csv
+```
+
+### Next decision: include RMSNorm in the stage/EP profile
+
+- Include RMSNorm attribution in the **stage/EP diagnostic**, separate from throughput, using the signed source and image from `801165`, stock PP, fixed-seed forced-balanced routing, and a verified compatible read-only warm generation.
+  Start from the existing bounded ROCprof steady-call capture: sample one rank per PP stage on calls 33–48 in updates 3 and 4, after two unprofiled warm-up updates.
+  The signed schedule helpers predict eight forwards and eight backwards per virtual chunk in that window on each stage; report actual coverage and observations by chunk.
+- Attribute forward, backward, and dgamma finalize separately; distinguish the width-3584 calls from head-dim-128 and any other norms.
+  If symbols alone leave ambiguity, add bounded host-side shape/site markers for attribution only, without GPU fences, tensor copies, or extending lifetimes.
+  Report per-call count, GPU duration/union, overlap with non-norm GPU work, and time on the stage dependency chain where it can actually be established.
+  Count replay and adjacent packing separately instead of silently attributing them to the norm kernel.
+- Retain ordinary finite-update and rank/cache/provenance checks, plus complete traces for the declared windows.
+  No checkpointing, publication, fallback, or production setting changes are needed for this diagnostic.
+  Freeze the exact launch plan and request explicit approval before any outside-sandbox GPU work.
+- If the current sample confirms a small exposed share, park specializing the standalone norm and use the capture for stage/EP attribution.
+  If a real opportunity remains, benchmark at the observed shapes and strides against TE, with forward, dinput and dgamma checks, the same epsilon/cast points, and replay compatibility before a full-model timing arm.
+
+**Status:** historical trace measured and offline analyzer tested; no dedicated RMSNorm run or kernel implementation planned unless the broader profile shows more exposed cost.
+
+## 2. Pipeline stage and virtual-chunk balance
+
+The opportunity is to shorten the recurring work of the stage that limits the pipeline, not to make layer counts equal or reduce the approximately 1.2% ideal fill/drain bubble.
+In the [older forced-balanced profiles](EXPERIMENTS.md#balanced-random-router-rocm-profile), `777817` reported a roughly **631 ms** PP3 median combined-call time versus **425–444 ms** on PP0–PP2.
+FC2-padded `777860` still showed significant PP3 peer waiting with a reported token max/mean of **1.00**, so not all of that gap is transferable layer compute.
+Treat these profiles as evidence for where to look, not a current-stack speedup prediction.
+
+| Already tried | PP0 / PP1 / PP2 / PP3 layer totals | What it established |
+|---|---|---|
+| Original VPP2 → PP1 memory relief (`770899` → `770931`) | `8/12/12/10` → `9/10/12/11` | Worst sampled fill allocation fell **60.92→53.43 GiB**; the one-update diagnostic did not establish a speedup. |
+| PP0 relief; later used by `801165` | `8/11/12/11` | Moved layer 25 from PP0 to PP1; did not change PP2 or PP3 relative to the PP1-relief layout. |
+| Forced-balanced VPP2 used by `777817` / `777860` | `10/10/11/11` | Moved earlier boundaries, but PP3's last chunk was still layers **37–42 plus the LM head**. |
+| More virtual chunks (VPP4) | `10/10/11/11` | Re-cut the same stage totals; slow or unstable in earlier trials, not a reason to retry VPP4. |
+
+**Specific untested hypothesis:** On the previously profiled forced-balanced VPP2 layout, move the PP2/PP3 boundary in the second virtual chunk from `36|37` to `37|38`.
+PP2's second chunk becomes **31–37** instead of **31–36**, and PP3's second chunk becomes **38–42 plus the head** instead of **37–42 plus the head**.
+Layer 37 is a KDA/MoE layer; this moves its work, not the head, and leaves layer order, PP/VPP degrees, and the number of PP boundaries unchanged.
+The physical totals become `10/10/12/10`; making the same move from the `801165` layout would instead give PP2 **13** layers and is not the first choice.
+
+**Decision gate:** Profile the previously used forced-balanced VPP2 layout on the signed stack before changing it.
+Test just this boundary move only if the head-bearing chunk repeatedly delays other stages, layer 37 contributes exposed work rather than mostly waiting, and PP2 has time and memory headroom for a seven-layer chunk.
+If PP3 is mainly waiting on UCCL or the head alone sets the pace, optimize that path instead of moving layers.
+
+**Benchmark in progress:** Job `805957` is the direct forced-balanced screen of `10/10/12/10`.
+The [next 26-update control](chonk-vpp2-801165-layout-forced-warm26-primus268/experiment.toml) holds its forced-balanced workload fixed and restores the exact `801165` layout (`8/11/12/11`).
+That control isolates the **overall layout** difference, not layer 37 alone, because the two layouts also assign different layers to PP0 and PP1.
+
+## 3. UCCL EP tuning knobs
+
+This inventory is for the normal-throughput EP16 path on four ranks per node, not low-latency inference, HybridEP, or UCCL's separate P2P library.
+The image's `source-pins.txt` identifies UCCL [`fdfd78f`](https://github.com/uccl-project/uccl/tree/fdfd78fc3fc94600e11f992a6e189fd589bc4849/ep); the installed `deep_ep/buffer.py` and the signed Megatron dispatcher establish the runtime consumers.
+
+| Knob | Current setting and effect |
+|---|---|
+| `--moe-deepep-num-sms` | Default **20**, which gives **10 EP channels** and 20 workgroups for the main internode dispatch/combine launches. This is launch sizing, not reserved AMD CUs. Megatron calls `Buffer.set_num_sms`; use positive even counts with the tuple overrides unset for an SM-only comparison. |
+| `UCCL_EP_DISPATCH_CONFIG` and `UCCL_EP_COMBINE_CONFIG` | Five integers: `SMs, intra_send_chunk, intra_recv_slots, inter_send_chunk, inter_recv_slots`. The EP16 defaults before normalization are dispatch **`20,36,288,20,128`** and combine **`20,4,288,12,128`**; C++ rounds the last fields to **140** and **132** respectively. The first fields must agree even when only one tuple is overridden. Dispatch config also covers the dispatch leg of backward, and combine config also covers the combine leg of backward. |
+| `UCCL_IB_MAX_INFLIGHT_NORMAL` | Default **8 pending commands per GPU-to-host FIFO**. Despite its name, it is read in the shared proxy FIFO loop before the CXI/verbs split. `UCCL_IB_MAX_INFLIGHT_BYTES` adds a byte cap divided among the proxy threads and is unlimited by default; leave it alone initially. |
+| GPU threads per workgroup | In the pinned HIP kernels, dispatch uses **768 threads** (`7` send + `1` coordinator + `4` local-peer wavefronts, 64 lanes each); combine uses **1,024** (`16` wavefronts). These are compile-time launch/kernel choices, not knobs in the five-field tuple. |
+| CPU proxy threads / queues | **4 proxy workers per rank**, confirmed in CXI startup logs, with **8 GPU-to-host queues per proxy** in the source. Both counts are compile-time and coupled to device indexing and CPU placement; changing them requires a rebuilt extension and separate correctness work. `UCCL_EP_DISABLE_CPU_AFFINITY` changes pinning, not worker count. |
+
+Megatron allocates the maximum of the dispatch and combine buffer-size hints, so channel count and receive slots change scratch as well as launch behavior.
+Don't change the SM field in just one tuple; do not copy the older EP8 tuple into this EP16 path.
+Check the C++ constraints before proposing chunks, including `intra_recv_slots / 4 > max(intra_send_chunk, inter_send_chunk)` for combine and sufficient inter-node slots after rounding.
+
+`num_qps_per_rank` is accepted by the wrapper constructor but is not used by its implementation on this pin; it is not an EP/CXI tuning knob.
+`UCCL_CXI_THREADING` and `UCCL_CXI_NUM_LANES` belong to the separate UCCL P2P endpoint path; EP's own CXI transport requests `FI_THREAD_DOMAIN` directly.
+Leave timeout/retry options, AMD atomic/lifetime protections, and the verbs-backed adaptive sleeper out of the performance sweep.
+
+### Staged runtime screen
+
+**0. Build a representative small screen.** Use one EP16 group across four nodes with four MI300As per node, not an EP8 proxy.
+Use the Chonk shape (8,192 input tokens per rank, latent width 1,792, top-8 of 256 experts) and one fixed forced-balanced routing fixture across arms.
+Exercise all four training communication legs, including cached-layout reuse: native FNUZ forward dispatch, BF16 forward combine and backward traffic, and the FP32 router-probability gradient.
+Record the effective tuples and allocated buffer bytes on every rank before testing outputs and teardown.
+Time warmed legs and the complete mixed sequence; report worst-rank elapsed time per sample rather than the average of rank times or kernel duration sums.
+Bracket candidates with fresh-process baseline repeats on the same hosts and retain the samples; candidates that do not beat baseline variation do not advance.
+
+**1. Screen channel count in isolation.** Compare `--moe-deepep-num-sms` **16 / 20 / 24** with both tuple overrides unset and the proxy settings fixed.
+These are 8 / 10 / 12 channels, respectively.
+Keep at most two settings, including stock if the lead isn't repeatable: a faster standalone transfer can still slow concurrent GEMMs, so keep the cheaper setting if the timings are tied.
+
+**2. Screen one inter-node chunk axis at a time.** At the chosen SM count `S`, leave the opposite tuple unset and keep the default intra-node fields and **effective** inter-node receive slots.
+Two different raw receive values can round to the same effective value; use the effective sizes below explicitly so the candidate changes send granularity, not buffer capacity.
+
+| Side under test | Smaller send chunk | Larger send chunk | Effective receive slots held fixed |
+|---|---|---|---:|
+| Dispatch | `S,36,288,14,140` | `S,36,288,28,140` | 140 |
+| Combine | `S,4,288,6,132` | `S,4,288,22,132` | 132 |
+
+These four probes passed the inspected constructor and EP16 combine launch arithmetic on CPU and the EP16 component fixture on MI300A; this is not full-training qualification.
+Apply a fresh-process output/gradient and lifetime check to each before timing, and verify rank agreement, effective buffer sizes, and actual CXI use.
+Probe receive slots or intra-node chunks only if the first screen identifies ring pressure or intra-node forwarding as a bottleneck.
+Test only the strongest combination once if both directions improve independently; don't cross the full chunk grid with the SM sweep.
+
+**3. Confirm one winner in Chonk.** Run a stock-versus-winner comparison on the same fixed layout, signed stack, forced-balanced routing, and placement.
+Use a separate overlap profile if needed to show less exposed EP wait without slowing compute; the full-model timing arm remains unprofiled.
+If wins disappear under overlap, stop instead of expanding the search.
+Keep FIFO depth at 8 unless evidence points to proxy queueing, and leave compile-time thread counts and other build switches out of this runtime campaign.
+The verified [SM-count screen](EXPERIMENTS.md#uccl-ep16-runtime-tuning), Slurm `806002`, selected 24 SMs for the next component screen: **22.105 ms** versus **25.481–25.647 ms** for stock, with **0.165 ms** stock drift.
+The [chunk screen](EXPERIMENTS.md#uccl-ep16-runtime-tuning), Slurm `806007`, reproduced the 24-SM default-tuple median within **0.32%** and found no chunk winner, so keep stock tuples.
+The only remaining candidate is 24 versus stock 20 SMs under matched Chonk overlap, after selecting the layout; the component result does not establish a production change or predict training throughput.
