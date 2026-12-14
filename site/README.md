@@ -9,23 +9,19 @@ The second row is the cumulative mean through update 2, as printed by Megatron.
 The 11–26 aggregate is computed from the total tokens and the sum of elapsed update times, not the arithmetic mean of per-update rates.
 No data exist for updates 27–60 of this run.
 
-## Edit the case history
+## About the retrospective
 
-Add selected cases to `index.qmd` in phase order.
-Keep Images, Megatron, and Launcher in that reading order.
-Put the cue, check, and result in the visible card.
-Use `details` with a specific `summary` for additional checks.
-Link to tracked recipes or upstream evidence.
-The site must render without the ignored `artifacts/` directory.
+`index.qmd` records what the project team tried, observed, and concluded.
+The timeline follows Images, Megatron, and Launcher in that order.
+The cards give the main result for each track.
+Expandable notes hold technical details for selected cases.
+The page does not prescribe a performance workflow or claim that the gains transfer to other workloads.
 
-Use [ASD-STE100 guidance](https://www.asd-ste100.org/about_STE.html#article07-3g) as a writing aid.
-Use short active sentences and give one instruction per sentence.
-Use the same term for the same item.
-Keep exact technical names, flags, paths, and measured values.
-This site does not claim formal compliance.
+The prose uses short sentences inspired by [ASD-STE100 guidance](https://www.asd-ste100.org/about_STE.html#article07-3g).
+It retains exact technical names, flags, paths, and measured values.
 
-Use the [experiment ledger](../experiments/EXPERIMENTS.md), [measurement policy](../experiments/PERFORMANCE.md), and [optimization backlog](../experiments/CHONK-OPTIMIZATIONS.md).
-Distinguish component checks, standalone timings, matched comparisons, and promotion.
+The [experiment ledger](../experiments/EXPERIMENTS.md), [measurement policy](../experiments/PERFORMANCE.md), and [optimization backlog](../experiments/CHONK-OPTIMIZATIONS.md) hold the project’s technical records.
+The page distinguishes component checks, standalone timings, matched comparisons, and promotion decisions.
 
 Pages does not include these local evidence files:
 

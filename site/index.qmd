@@ -1,17 +1,17 @@
 ---
 title: "From Mid-4B to Chonk"
-subtitle: "Troubleshoot native FP8 training on 64 AMD MI300As"
-description: "A timeline of checks for container images, Megatron, and the Slurm launcher."
+subtitle: "Native FP8 training on 64 AMD MI300As"
+description: "A technical retrospective on the container images, Megatron changes, and launcher work behind the Chonk runs."
 page-layout: full
 ---
 
 ::: {.eyebrow}
-Engineering case history · Through 14 December 2026
+Engineering retrospective · Through 14 December 2026
 :::
 
-Start with Imanol’s Mid-4B mixture-of-experts (MoE) reference.
-Use the timeline to find a similar symptom, select a check, and identify what the check can prove.
-The target is 42-layer Kimi Delta Attention (KDA) Chonk with native AMD FP8, not Mid-4B or sliding-window Chonk.
+The work began with Imanol’s Mid-4B mixture-of-experts (MoE) reference.
+It gave us a baseline for the AMD stack, but the target was a different workload: 42-layer Kimi Delta Attention (KDA) Chonk with native AMD FP8.
+The images, Megatron code, and Slurm launcher changed in parallel, first to fit a full-depth update and then to measure longer runs.
 
 ::: {.snapshot}
 **Standalone 60-update measurement · Job `801165`**
@@ -39,34 +39,32 @@ tokens/s/GPU · updates 45–60
 :::
 :::
 
-**Do not use this run to calculate an image speedup.**
 The refreshed image completed 60 updates.
+This was a **standalone measurement**, not a matched image speedup.
 A separate numerical comparison with image 910 failed.
 :::
 
 ::: {.jump-links role="navigation" aria-label="On this page"}
 - [Three-track timeline](#timeline)
 - [Throughput windows](#throughput)
-- [Open gates](#open-gates)
+- [What the runs established](#open-gates)
 :::
 
 ## Three-track timeline {#timeline}
 
-Check **Images** for libraries and transport.
-Check **Megatron** for model, schedule, and numerical behavior.
-Check **Launcher** for executed inputs and rank evidence.
-Each row covers one phase.
-Dates can overlap because the work ran in parallel.
-Open its case notes for additional checks.
+**Images** covers libraries and transport.
+**Megatron** covers the model, pipeline, and numerical results.
+**Launcher** covers job inputs, cache state, and rank records.
+The dates overlap where the work ran in parallel.
 
-::: {.case-index role="navigation" aria-label="Find a symptom in the timeline"}
-- [Baseline differs](#baseline)
-- [Startup or dispatch stalls](#cold-stall)
-- [Update or save fails](#fit-save)
-- [Update 2 runs out of memory](#update-two)
-- [Kernel is fast but updates are slow](#fc2-pipeline)
-- [Image parity fails](#image-parity)
-- [Final stage or expert exchange is slow](#layout-ep)
+::: {.phase-links role="navigation" aria-label="Timeline phases"}
+- [Mid-4B baseline](#baseline)
+- [Startup and dispatch](#cold-stall)
+- [First full update](#fit-save)
+- [Update-2 memory](#update-two)
+- [FC2 and pipeline trials](#fc2-pipeline)
+- [Image refresh](#image-parity)
+- [Layout and expert exchange](#layout-ep)
 :::
 
 ::::: {.timeline}
@@ -75,41 +73,32 @@ Open its case notes for additional checks.
 01 · Early November 2026
 :::
 
-### Identify differences from Mid-4B {#baseline}
+### Mid-4B set the baseline {#baseline}
 
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
 
-#### Verify the application image
+#### The rebuilt image passed the first checks
 
-**Cue:** The image builds, but training hangs before the first update.
+Image `cb5a384016a9…` kept Primus 26.8 and made Imanol’s optimizations opt-in.
+We used the same application image for dense checkpoint/restart, a two-node RCCL sweep, and GPU-aware MPI.
+Those tests passed.
+They covered restart and transport for small tests, not Chonk.
 
-**Check:** Pin the application image by SHA-256.
-Keep reference optimizations off unless the test needs them.
-On the same image, run the dense restart check and the two-node RCCL and GPU-aware MPI checks.
-
-**Result:** Image `cb5a384016a9…` passed the basic checks.
-Check the RCCL error count for the full size sweep.
-An exit code of zero is not a full-model check.
-
-[Rebuilt image and check recipes][early-image]
+[Rebuilt image and test record][early-image]
 :::
 
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Compare effective model settings
+#### The workload matched more closely than the compute path
 
-**Cue:** The pinned Mid-4B run is slower than Imanol’s job `682332` (**23.55 s** median, updates 11–26).
-
-**Check:** Compare logged arguments, saved environment, and source snapshots.
-Do not use the current launcher as evidence of old settings.
-Check gradient-reduction overlap, gradient-accumulation fusion, and the quantile-routing implementation.
-
-**Result:** The model and batch settings agreed.
-The compute paths did not.
-Use the old job as a reference, not as a paired timing control.
+Imanol’s job `682332` recorded a **23.55 s** median over updates 11–26.
+The logged arguments showed that the model and batch settings agreed.
+The reference used gradient-reduction overlap and gradient-accumulation fusion.
+It also differed in quantile routing, custom source, and tuning.
+It remained a historical reference, not a matched timing control.
 
 [Mid-4B reference settings][mid-reference]
 :::
@@ -117,38 +106,31 @@ Use the old job as a reference, not as a paired timing control.
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### Measure cold and warm starts
+#### The warm cache shortened startup, not the later window
 
-**Cue:** Startup time changes more than update time.
+Jobs `737258` and `737259` held source, image, and allocator settings fixed.
+Their first logged updates took **610 s** with `--cache-mode cold` and **397 s** with `--cache-mode warm`.
+Both 11–26 medians stayed near **36.2 s**.
+With `APERTUS_COMPILE_TRACE=1`, `output/compilation-<rank>.jsonl` showed that compiler work still occurred in the warm run.
 
-**Check:** Keep source, image, and allocator settings fixed.
-Compare `--cache-mode cold` with `--cache-mode warm`.
-Read `output/compilation-<rank>.jsonl` with `APERTUS_COMPILE_TRACE=1`.
-
-**Result:** Jobs `737258` and `737259` took **610 s** and **397 s** for the first logged update.
-Their 11–26 medians stayed near **36.2 s**.
-Inductor graph compilation can still occur with a warm portable cache.
-
-[Compiler diagnostic flags][compilation]
+[Cold and warm experiment record][compilation]
 :::
 :::
 
 <details class="case-notes">
-<summary>Case notes: container settings, Mid-4B, and the BF16 Chonk control</summary>
+<summary>Early container settings and the BF16 Chonk baseline</summary>
 
-- **Container startup.** Inspect the Enroot environment description file (EDF).
-  Verify `com.hooks.cxi.enabled = "false"` and `com.hooks.aws_ofi_nccl.enabled = "false"`.
-  Use the pinned network stack in the image.
-  Verify `HWLOC_COMPONENTS=-gl` to prevent OpenGL discovery during OFI initialization.
-  See the [EDF generator][edf].
-- **Mid-4B.** The controlled configuration used Megatron `1072583a9632…`, `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`, and `NCCL_P2P_DISABLE=1`.
-  Keep `OMPI_MCA_memory=^patcher` fixed.
-  Use `TORCH_LOGS=recompiles,graph_breaks` to show compiler activity.
-  Do not treat the first update as pure compiler time.
-- **KDA Chonk.** The separate 42-layer BF16 baseline used sequence length 4,096, microbatch 1, and global batch 512.
-  It used four physical pipeline stages, two virtual chunks per stage (PP4/VPP2), and 16-way expert parallelism (EP16).
-  Do not compare its seconds per update directly with the later FP8 global batch of 4,096.
-  See the [BF16 Chonk recipe][kda-baseline].
+The [EDF generator][edf] set `com.hooks.cxi.enabled = "false"` and `com.hooks.aws_ofi_nccl.enabled = "false"`.
+The image supplied the pinned network stack.
+The launcher set `HWLOC_COMPONENTS=-gl` to avoid OpenGL discovery during OFI initialization.
+
+The Mid-4B pair used Megatron `1072583a9632…`, `PYTORCH_HIP_ALLOC_CONF=expandable_segments:True`, `NCCL_P2P_DISABLE=1`, and `OMPI_MCA_memory=^patcher`.
+`TORCH_LOGS=recompiles,graph_breaks` recorded compiler activity.
+The first update included work other than compilation.
+
+The separate [42-layer BF16 Chonk baseline][kda-baseline] used sequence length 4,096, microbatch 1, and global batch 512.
+It had four pipeline stages, two virtual chunks per stage (PP4/VPP2), and 16-way expert parallelism (EP16).
+The later FP8 runs used a global batch of 4,096, so seconds per update did not give a direct comparison.
 
 </details>
 ::::
@@ -158,21 +140,18 @@ Inductor graph compilation can still occur with a warm portable cache.
 02 · 23–25 November 2026
 :::
 
-### Trace startup and the first dispatch timeout {#cold-stall}
+### Startup and dispatch failed at different points {#cold-stall}
 
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
 
-#### Test the native expert and transport paths
+#### The native FP8 components passed in isolation
 
-**Cue:** Full Chonk fails before one update completes.
-
-**Check:** On image `910bfcf936d3…`, test all six native E4M3FNUZ expert matrix multiplications without communication.
-In a separate EP16 test, verify native FP8 forward dispatch, BF16 reverse traffic, and CXI initialization.
-
-**Result:** Both component checks passed.
-They did not test the full pipeline schedule or its memory use.
+Full Chonk had not completed an update.
+On image `910bfcf936d3…`, we tested all six native E4M3FNUZ expert matrix multiplications without communication.
+A separate EP16 test covered FP8 forward dispatch, BF16 reverse traffic, and CXI initialization.
+Both tests passed without exercising the full pipeline or its memory demands.
 
 [Native FP8 GPU component checks][native]
 :::
@@ -180,17 +159,13 @@ They did not test the full pipeline schedule or its memory use.
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Match the send to the receive
+#### The dispatch trace found a send that had not started
 
-**Cue:** All final-stage ranks report a DeepEP dispatch timeout at call 8.
-
-**Check:** Match the point-to-point (P2P) calls on both ranks.
-Check GPU event completion as well as `Work.wait()` return.
-Look for `fmha_bwd_d128_bf16_batch…gfx9` builds and `hipcc` or `clang` processes on the sending stage.
-
-**Result:** In `762041`, the receive-side GPU markers stayed pending.
-None of the 16 senders posted the matching send before the timeout.
-The timeout did not show that a posted message failed in transit.
+All final-stage ranks reported a DeepEP dispatch timeout at call 8.
+In `762041`, `Work.wait()` returned on the host, but the receive-side GPU markers stayed pending.
+None of the 16 peers posted the matching point-to-point (P2P) send before the timeout.
+The sending stage logged `fmha_bwd_d128_bf16_batch…gfx9` builds, with `hipcc` or `clang` still active.
+The trace did not show a message lost in transit.
 
 [Matched send and receive trace][matched-send]
 :::
@@ -198,40 +173,30 @@ The timeout did not show that a posted message failed in transit.
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### Separate image startup from kernel builds
+#### Local image staging cleared startup but not dispatch
 
-**Cue:** Ranks miss GPU identity checks, or a warm run still builds Composable Kernel (CK) attention code.
+Some ranks missed the GPU identity deadline.
+We recorded the first in-container Bash marker, Torch import, and GPU enumeration.
+Job `761653` staged the same SquashFS bytes with `--cache-image` and passed startup.
+It still timed out at call 8.
+Composable Kernel (CK) attention builds used the separate, private `xdg/te_ck_jit` directory.
 
-**Check:** Compare the first in-container Bash marker, Torch import, and GPU enumeration.
-Use `--cache-image` to test staging the same SquashFS bytes.
-Check the private `xdg/te_ck_jit` directory separately.
-
-**Result:** The cached-image run `761653` passed startup but still timed out at call 8.
-A local image copy is not a compiler cache.
-
-[Startup and native dispatch checks][native]
+[Startup and dispatch records][native]
 :::
-:::
-
-::: {.intersection}
-**Next check:** Test the exact attention-backward shape before you change the transport timeout.
 :::
 
 <details class="case-notes">
-<summary>Case notes: verify a private CK object and repeat the failing boundary</summary>
+<summary>What private CK prewarming changed</summary>
 
-- Use BF16, microbatch 2, sequence length 4,096, 28 query heads, seven key/value heads, and head dimension 128.
-  Keep causal attention and zero dropout.
-  After the cold build exits, verify the object digest.
-  In a fresh process, confirm that CK maps the object without rebuilding it.
-- Job `762106` measured **28.530 s cold** and **26.651 ms warm** for the isolated backward call.
-  Job `762221` built two usable objects with the same key and size but different SHA-256 digests.
-  Do not accept an object on its key alone.
-  Do not copy the full XDG tree into the portable cache.
-- Job `762323` verified one build per node and cleared call 8.
-  Later dispatch calls still timed out.
-  Use the next failing boundary for diagnosis.
-  See the [node-verified CK result][ck-prewarm].
+The isolated test used BF16 causal attention at microbatch 2 and sequence length 4,096.
+It used 28 query heads, seven key/value heads, head dimension 128, and no dropout.
+In `762106`, a fresh process verified and reused the object without rebuilding it.
+The isolated backward call took **28.530 s cold** and **26.651 ms warm**.
+
+Job `762221` produced two usable objects with the same key and size but different SHA-256 digests.
+The team kept CK objects out of the shared portable cache.
+Job `762323` verified one build per node and cleared call 8.
+Later dispatch calls still timed out, so [prewarming did not produce a full update][ck-prewarm].
 
 </details>
 ::::
@@ -241,22 +206,18 @@ A local image copy is not a compiler cache.
 03 · 25–30 November 2026
 :::
 
-### Reduce memory at pipeline fill and check the save {#fit-save}
+### The first full-depth update completed, but checkpointing failed {#fit-save}
 
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
 
-#### Locate memory outside the allocator
+#### GPU dumps explained the late scratch growth
 
-**Cue:** HSA queue faults or `SIGKILL` appear during the last backward calls.
-
-**Check:** Align PyTorch allocated and reserved bytes with node `MemAvailable`, cgroup `oom_kill`, and scratch-file block counts.
-Keep the check active after a training rank stops when possible.
-
-**Result:** In `764998`, GPU core dumps accounted for late scratch growth.
-The dumps did not explain the earlier GPU fault.
-A rank exit of `-9` alone does not prove an out-of-memory kill.
+HSA queue faults appeared in late backward calls.
+We compared PyTorch allocations and reservations with node `MemAvailable`, cgroup `oom_kill` counters, and scratch-file block counts.
+In `764998`, GPU core dumps accounted for the late growth on the final stage.
+That did not explain the earlier GPU fault.
 
 [Late backward and scratch evidence][dump-fault]
 :::
@@ -264,17 +225,12 @@ A rank exit of `-9` alone does not prove an out-of-memory kill.
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Reduce memory where it peaks
+#### Chunking and replay lowered peak memory
 
-**Cue:** The dense language-model head or pipeline fill exhausts memory.
-
-**Check:** Test `--lm-head-token-chunk-size 512` at the actual head shape.
-Check loss, gradients, and allocation.
-Then test FC1 replay and `--moe-recompute-post-combine` separately.
-
-**Result:** Head chunking reduced isolated incremental peak from **9.24 to 4.06 GiB**.
-Post-combine replay saved **about 2.95 GiB per GPU** at the stage-1 fill boundary.
-Job `766731` completed the first finite, unskipped 42-layer FP8 update on 64 ranks.
+The dense language-model head and pipeline fill both put pressure on memory.
+At the actual head shape, `--lm-head-token-chunk-size 512` lowered the isolated incremental peak from **9.24 to 4.06 GiB**.
+`--moe-recompute-post-combine` saved **about 2.95 GiB per GPU** at the stage-1 fill boundary.
+Job `766731` completed the first finite, unskipped 42-layer FP8 update on all 64 ranks.
 
 [Full-depth update and memory evidence][first-update]
 :::
@@ -282,36 +238,30 @@ Job `766731` completed the first finite, unskipped 42-layer FP8 update on 64 ran
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### Locate the last completed save phase
+#### The save reached the shard writes but did not finish
 
-**Cue:** Training finishes an update, but `torch_dist` does not produce a restartable checkpoint.
-
-**Check:** Record return from plan gather and local writes.
-Check the write receipts, distributed metadata, and iteration tracker.
-
-**Result:** `766741` stopped in the plan gather before writing shards.
-In `766896`, all 64 ranks returned from the Gloo plan gather, but the save stalled.
-The checkpoint had shards but no distributed metadata or iteration tracker.
+An update could finish without a restartable `torch_dist` checkpoint.
+Job `766741` stopped in the save-plan gather before writing shards.
+In `766896`, all 64 ranks returned from the Gloo plan gather and the job wrote some shards.
+It did not reach the write-receipt gather or produce distributed metadata and an iteration tracker.
+The partial checkpoint was not restartable.
 
 [Full-layout checkpoint result][checkpoint]
 :::
 :::
 
 <details class="case-notes">
-<summary>Case notes: replay scope, writer limits, and restart checks</summary>
+<summary>What the replay and writer trials covered</summary>
 
-- `--moe-resident-fp8-fnuz-recompute-fc1` repeats a local expert matrix multiplication.
-  `--moe-recompute-post-combine` repeats the local projection and add, not the expert exchange.
-  Compare the same fill boundary and track delayed weight gradients.
-- `769428` compared four writers per node with one writer.
-  Both arms reloaded exactly in the eight-rank fixture.
-  `769488` used `--ckpt-serialize-node-writers` at full layout, but stopped in RCCL `all_gather_object` before the save-only Gloo group or any shard write.
-  Do not report a full-layout result for the writer cap.
-- Inspect `output/host-memory-rank-*.jsonl` from `memory_telemetry = true`.
-  Correlate the last sample with the first watchdog or Slurm error.
-  Treat an absent final sample as missing data, not as zero memory use.
-  Test reload and resumed updates separately.
-  See the [pre-plan checkpoint failure][checkpoint-writers].
+`--moe-resident-fp8-fnuz-recompute-fc1` repeated a local expert matrix multiplication.
+Post-combine replay repeated the local projection and add, not the expert exchange.
+The replay tests also checked delayed weight-gradient completion.
+
+Job `769428` compared four writers per node with one writer.
+Both arms reloaded exactly in the eight-rank fixture.
+At full layout, job `769488` set `--ckpt-serialize-node-writers` but stopped in RCCL `all_gather_object`.
+It never reached the save-only Gloo group or a shard write, so it did not test the writer cap at full scale.
+The [failure record][checkpoint-writers] captured the watchdog reports and the last samples in `output/host-memory-rank-*.jsonl`.
 
 </details>
 ::::
@@ -321,24 +271,20 @@ The checkpoint had shards but no distributed metadata or iteration tracker.
 04 · 1–5 December 2026
 :::
 
-### Check memory across two updates {#update-two}
+### Update 2 exposed memory outside PyTorch {#update-two}
 
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
 
-#### Measure RCCL buffer memory
+#### The channel cap reduced RCCL memory
 
-**Cue:** In VPP4 with P2P overlap, node `MemAvailable` falls to **0–3 GiB** early in update 2.
-PyTorch reservations do not account for all GPU memory.
-
-**Check:** Collect RCCL `ALLOC` logs and KFD GPU-memory counters.
-Test `NCCL_MAX_NCHANNELS=16` and `NCCL_MAX_P2P_NCHANNELS=16` before communicator initialization.
-
-**Result:** In `777489`, rank 0 RCCL memory fell from **17.6 to 8.4 GiB**.
-The job passed four updates.
-Some inter-node pools kept their original size.
-Do not infer long-run memory stability.
+With VPP4 and P2P overlap, node `MemAvailable` fell to **0–3 GiB** early in update 2.
+KFD counters in `777304` showed **25–29 GiB per rank** outside PyTorch after update 1.
+Job `777489` set `NCCL_MAX_NCHANNELS=16` and `NCCL_MAX_P2P_NCHANNELS=16`.
+RCCL `ALLOC` logs showed rank 0 memory fall from **17.6 to 8.4 GiB**.
+Some inter-node pools stayed the same size.
+The job passed four updates, not a long-run stability test.
 
 [RCCL channel-cap evidence][fc2]
 :::
@@ -346,17 +292,12 @@ Do not infer long-run memory stability.
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Check the stage layout and eager RCCL
+#### The revised layout passed two updates with eager RCCL
 
-**Cue:** A full-depth job completes update 1 but stalls or reports HSA errors in update 2.
-
-**Check:** Compare fill allocation across all four stages after you change the layout.
-Test the PP0-relief layout `8/11/12/11` with `--eager-nccl-init`.
-Keep the allocator cap off for this test.
-
-**Result:** Jobs `771614` and `771621` passed two updates, with and without portable cache restoration.
-This shows that the warm cache was not necessary for the pass.
-There was no matched eager-on/eager-off comparison.
+After update-2 stalls and HSA errors, we tested the PP0-relief layout `8/11/12/11` with `--eager-nccl-init` and no allocator cap.
+Jobs `771614` and `771621` passed two updates with and without portable cache restoration, respectively.
+The cold pass showed that the warm cache was not necessary.
+The two runs did not isolate the effect of eager RCCL.
 
 [Signed two-update diagnostic][eager-fit]
 :::
@@ -364,40 +305,23 @@ There was no matched eager-on/eager-off comparison.
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### Keep startup and timing records separate
+#### A separate seed supplied the early warm baseline
 
-**Cue:** A cache generation exists for an older source archive.
-
-**Check:** Seed a compatible generation in a separate run with no checkpoint I/O.
-For timing, require `--cache-mode warm` and the exact `--cache-generation`.
-Verify private restoration on all ranks.
-
-**Result:** Job `771588` published the compatible generation.
-Early baseline `771648` used it for **363.62 tokens/s/GPU** over updates 11–26.
-The run stopped after update 26.
-It had no late window or repeat.
+The prior cache generation belonged to a different source archive.
+Job `771588` published a compatible generation without checkpoint I/O.
+Job `771648` used `--cache-mode warm` with the exact `--cache-generation` and verified restoration on all ranks.
+It measured **363.62 tokens/s/GPU** over updates 11–26.
+The run stopped after update 26 and had no late window or repeat.
 
 [December 1 warm baseline][eager-timing]
 :::
 :::
 
 ::: {.intersection}
-**Next check:** Compare node and rank memory at the same update boundary.
-Do not use free node memory as a safe budget for adding activations.
+The memory pressure in `777304` followed the stage when hosts changed.
+Even with the channel cap in `777489`, local NUMA memory fell to **0.1–0.5 GiB** on some nodes.
+In a separate trial, `777345`, `NCCL_RUNTIME_CONNECT=1` did not enable lazy connections on the tested RCCL and Linux 6.4 stack.
 :::
-
-<details class="case-notes">
-<summary>Case notes: test communicator memory and confirm the active settings</summary>
-
-- Compare the same physical stage on different hosts.
-  In `777304`, memory pressure followed the stage.
-  KFD showed **25–29 GiB per rank** outside PyTorch after update 1.
-  In `777489`, local NUMA memory still fell to **0.1–0.5 GiB** on some nodes.
-- Check the consumer before you rely on an environment variable.
-  In `777345`, `NCCL_RUNTIME_CONNECT=1` did not enable lazy connections on the tested RCCL and Linux 6.4 stack.
-  Inspect the communicator logs before you attribute a memory change to lazy connections.
-
-</details>
 ::::
 
 :::: {.phase}
@@ -405,24 +329,20 @@ Do not use free node memory as a safe budget for adding activations.
 05 · 3–10 December 2026
 :::
 
-### Measure FC2 and keep a safe pipeline control {#fc2-pipeline}
+### FC2 got faster, while stock pipeline batching stayed in place {#fc2-pipeline}
 
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
 
-#### Keep the GH200 comparison separate
+#### GH200 supplied a separate profile
 
-**Cue:** An AMD profile needs a second platform for comparison.
-
-**Check:** Pin the Daint image `d04ec8ab6bd1…`.
-Keep the same batch and pipeline layout for the diagnostic.
-Use E4M3FN on Hopper, not AMD E4M3FNUZ.
-
-**Result:** GH200 job `5532525` passed a four-update Nsight Systems recipe.
+The Daint run used image `d04ec8ab6bd1…` and the same batch and pipeline layout as its AMD profile reference.
+Hopper used E4M3FN and platform-specific memory settings.
+Job `5532525` completed four updates.
 Update 3 took **120.5 s**.
-Nsight covered all of update 4.
-Do not use the run as a matched AMD-versus-NVIDIA throughput result.
+Nsight Systems covered all of update 4.
+This was a diagnostic run, not matched AMD-versus-NVIDIA throughput.
 
 [GH200 platform settings and timings][gh200-ledger]
 :::
@@ -430,17 +350,14 @@ Do not use the run as a matched AMD-versus-NVIDIA throughput result.
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Check FC2 at the exact output width
+#### Padding changed the FC2 kernel
 
-**Cue:** Transformer Engine selects a slow `te_kittens` kernel for FC2 input gradients at width 1,920.
-
-**Check:** Zero-pad the internal width to **2,048**.
-Check outputs, input gradients, and main gradients bitwise.
-Time the exact shape, then check stage wait time in a separate profile.
-
-**Result:** At 4,096 tokens per expert, FC2 input-gradient time fell from **3.30 to 1.05 ms**.
-In the four-update test, settled updates fell from about **152 to 150 s**.
-Do not use the kernel gain to predict update time.
+Transformer Engine selected a slow `te_kittens` kernel for FC2 input gradients at width 1,920.
+We zero-padded the internal width to **2,048**.
+Outputs, input gradients, and main gradients matched bitwise in the component check.
+At 4,096 tokens per expert, input-gradient time fell from **3.30 to 1.05 ms**.
+The settled updates in the four-update test went from about **152 to 150 s**.
+Separate profiles still showed waits between stages.
 
 [FC2 and profile evidence][fc2]
 :::
@@ -448,47 +365,40 @@ Do not use the kernel gain to predict update time.
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### Check runtime settings before warm timing
+#### The warm run recorded a complete early window
 
-**Cue:** A short run needs to be reproduced without tuning or compiling in the measured window.
-
-**Check:** Pin the exact GEMM table hashes and use `load-only`.
-Check the resolved environment and job logs.
-Unset `TORCH_LOGS` if no logging categories are needed.
-Do not set it to an empty string.
-
-**Result:** `789757` verified warm restoration but failed in the CK prewarm worker with `TORCH_LOGS=""`.
-The corrected `789768` measured **1,670.85 tokens/s/GPU** over updates 11–26 on unsigned FC2 source.
-The job stopped after update 26.
+We pinned GEMM table hashes and used `load-only` mode to avoid retuning during the run.
+Job `789757` verified warm restoration but failed in the CK prewarm worker with `TORCH_LOGS=""`.
+Job `789768` left `TORCH_LOGS` unset.
+It measured **1,670.85 tokens/s/GPU** over updates 11–26 on unsigned FC2 source.
+It stopped after update 26.
 
 [Runtime and table pins][runtime] · [Historical warm timing][quiet]
 :::
 :::
 
 ::: {.intersection}
-**Next check:** Keep `--no-overlap-p2p-communication` in the timing control.
-Removing it selects individual sends and receives and enables pipeline overlap.
-That changes two behaviors.
+The timing run kept `--no-overlap-p2p-communication`.
+Removing that flag in the unbatched trial changed two things: it selected individual sends and receives and enabled pipeline overlap.
 :::
 
 <details class="case-notes">
-<summary>Case notes: pipeline options that did not pass qualification</summary>
+<summary>Why the pipeline alternatives did not replace stock batching</summary>
 
-- **Stock unbatched overlap:** `790184` logged `overlap_p2p_comm=True`.
-  Updates 3–7 averaged **162.04 s** versus **157.02 s** with stock batching.
-  Slurm logged `oom_kill` events before update 8.
-  The candidate did not reach the planned 11–26 window.
-- **Async batching:** `777069` completed two updates with 64 receipts.
-  The offline comparison with `776922` failed gradient and weight checks.
-  The jobs shared only two of 16 hosts.
-  Do not assign the difference to batching alone.
-- **Stream wait only:** `--batch-p2p-stream-wait-only` keeps `Work.wait()` and removes the device-wide fence for nonempty batches.
-  Job `798461` passed a cold four-update smoke test.
-  In the separate parity test, stock `798950` passed.
-  Candidate `799141` ran out of memory after three updates and left no final numerical receipts.
-  The option did not pass numerical qualification.
-- Check transfer completion, storage lifetime, and the final pipeline drain before any throughput test.
-  See the [stream-wait parity recipe][stream-wait].
+**Stock unbatched overlap.** Job `790184` logged `overlap_p2p_comm=True`.
+Updates 3–7 averaged **162.04 s** versus **157.02 s** with stock batching.
+Slurm logged `oom_kill` events before update 8.
+The candidate did not reach the planned 11–26 window.
+
+**Async batching.** Job `777069` completed two updates with 64 receipts.
+The offline comparison with `776922` failed gradient and weight checks.
+The jobs shared only two of 16 hosts, so the comparison did not isolate batching.
+
+**Stream wait only.** `--batch-p2p-stream-wait-only` kept `Work.wait()` and removed the device-wide fence for nonempty batches.
+Job `798461` passed a cold four-update smoke test.
+Stock `798950` also passed in the separate [parity experiment][stream-wait].
+Candidate `799141` ran out of memory after three updates and left no final numerical receipts.
+The option did not pass numerical qualification.
 
 </details>
 ::::
@@ -498,81 +408,65 @@ That changes two behaviors.
 06 · 10–11 December 2026
 :::
 
-### Test the refreshed image before you change defaults {#image-parity}
+### The refreshed image ran, but numerical parity failed {#image-parity}
 
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
 
-#### Verify the active RCCL transport
+#### GPU IPC helped all-reduce, not every collective
 
-**Cue:** The refreshed Primus 26.8 image `c6430be1510f…` defaults to `NCCL_P2P_DISABLE=1`.
+The refreshed Primus 26.8 image `c6430be1510f…` defaulted to `NCCL_P2P_DISABLE=1`.
+Tests `800985` and `800986` compared the default with `0`.
+RCCL logged `SHM/direct/direct` or `P2P/IPC`; CXI carried inter-node traffic in both two-node arms.
+GPU interprocess communication (IPC) raised 64 MiB all-reduce bus bandwidth by **111.7%** on one node and **56.6%** on two.
+Other collectives did not all improve.
+The image default stayed in place.
 
-**Check:** Compare `NCCL_P2P_DISABLE=1` with `0` on one and two nodes.
-Find `SHM/direct/direct` or `P2P/IPC` in the RCCL diagnostic logs.
-On two nodes, verify CXI between nodes in both cases.
-
-**Result:** GPU interprocess communication (IPC) increased 64 MiB all-reduce bus bandwidth by **111.7%** on one node and **56.6%** on two.
-It did not improve every collective.
-Keep the image default separate from the workload override.
-
-[RCCL one- and two-node test recipe][rccl-image]
+[RCCL one- and two-node experiments][rccl-image]
 :::
 
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Check gradients before the first optimizer step
+#### Gradients differed before the first optimizer step
 
-**Cue:** Both image arms complete four finite updates, but the tensor comparison fails.
-
-**Check:** Hold signed Megatron `07e5bd2a4001…`, the signed FLA override, and host order fixed.
-Compare sampled initial weights, pre-clip FP32 main gradients, and post-update weights.
-Keep the original tolerances.
-
-**Result:** Jobs `801030` and `801047` matched all **31,088** sampled initialization tensors.
-Update-1 gradients differed within tolerance.
-From update 2, **197 gradient** and **1,760 weight** comparisons exceeded tolerance.
+Jobs `801030` and `801047` used the same signed Megatron `07e5bd2a4001…`, signed FLA override, and host order.
+Both completed four finite updates and matched all **31,088** sampled initialization tensors.
+Pre-clip FP32 main gradients already differed within tolerance at update 1.
+From update 2, **197 gradient** and **1,760 post-update weight** comparisons exceeded tolerance.
 The pair did not isolate an optimizer or transport change.
 
-[Four-update image parity recipe][image-numerics]
+[Four-update image parity experiment][image-numerics]
 :::
 
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### Seed the cache outside the timing run
+#### The standalone warm run reached 60 updates
 
-**Cue:** The signed source and new image need a compatible warm generation.
+The signed source and refreshed image needed a compatible cache generation.
+Seed job `801155` supplied **3,355 files** per rank.
+Job `801165` verified private copies from the read-only generation on all 64 ranks.
+It completed **60 finite, unskipped updates** without cold fallback or cache publication.
+The timing run did not change the failed parity result.
 
-**Check:** Use a separate seed run.
-Verify every rank’s private copy from the read-only generation.
-Do not fall back to cold mode or publish cache objects from the timing run.
-
-**Result:** Seed `801155` supplied **3,355 files** per rank.
-Job `801165` verified restoration on all 64 ranks and completed **60 finite, unskipped updates**.
-This is standalone timing.
-It does not change the failed parity result.
-
-[Signed warm timing recipe][primus-timing]
+[Signed warm timing experiment][primus-timing]
 :::
 :::
 
 <details class="case-notes">
-<summary>Case notes: separate a cold AITER build from an image parity failure</summary>
+<summary>Image changes, AITER build results, and the failed weight samples</summary>
 
-- Check `source-pins.txt` and the mapped libraries.
-  The refresh retained vendor Torch/HIP and changed UCCL from `52d4184` to `fdfd78f`.
-  It changed Emerging Optimizers from `0.3.1` to `0.4.0`.
-  The image pair cannot attribute a difference to one of these changes.
-- A bundled check (`800995`) timed out during the cold AITER build.
-  The isolated check `801000` recorded build progress and synchronized forward and backward completion.
-  The isolated case passed its forward and three gradient checks in **7 min 48 s**.
-  It did not pass the bundled script or qualify Chonk.
-  See the [isolated AITER recipe][aiter].
-- All sampled weight failures were in `A_log` or `gate_out_proj.bias`.
-  Check the first-update gradient path before you assign the failures to the optimizer epsilon.
-  To isolate optimizer effects, compare optimizer replay from identical inputs in a separate test.
+The refresh retained vendor Torch/HIP.
+It changed UCCL from `52d4184` to `fdfd78f` and Emerging Optimizers from `0.3.1` to `0.4.0`.
+All failed weight samples were in `A_log` or `gate_out_proj.bias`.
+The paired runs did not attribute those differences to one package or to the change in optimizer epsilon.
+
+The bundled job `800995` timed out during a cold AITER build.
+The [isolated AITER experiment][aiter], job `801000`, recorded build progress and synchronized forward and backward completion.
+It passed its forward and three gradient checks in **7 min 48 s**.
+That result did not qualify the bundled stack or the full model.
 
 </details>
 ::::
@@ -582,24 +476,19 @@ It does not change the failed parity result.
 07 · 14 December 2026
 :::
 
-### Check pipeline layout and expert communication separately {#layout-ep}
+### Layout and expert communication produced separate results {#layout-ep}
 
 ::: {.lanes}
 ::: {.milestone .images}
 [Images]{.lane-name}
 
-#### Verify native UCCL and CXI
+#### The component jobs used the same native UCCL build
 
-**Cue:** The expert exchange is slow, but a profile includes time that ranks spend waiting for peers.
-
-**Check:** Keep image `c6430be1510f…` and UCCL `fdfd78f…` fixed.
-Check `source-pins.txt` and `deep_ep/buffer.py` for the active API.
-Verify correctness and teardown on each rank.
-Find `UCCL_EP_TRANSPORT=cxi initialized` in each rank log.
-
-**Result:** Stage 1 (`806002`) verified **64** rank trials.
-Stage 2 (`806007`) verified **96** native checks and **96** CXI logs.
-These jobs timed communication, not communication with concurrent matrix multiplications.
+Both stages ran image `c6430be1510f…` with UCCL `fdfd78f…` and the `deep_ep/buffer.py` interface.
+Each rank logged `UCCL_EP_TRANSPORT=cxi initialized`.
+Stage 1 (`806002`) verified **64** native rank trials and CXI logs.
+Stage 2 (`806007`) verified **96** native correctness and teardown receipts and **96** CXI logs.
+The tests did not include concurrent matrix multiplications.
 
 [UCCL expert-parallel source][uccl] · [Component test ledger][ep16]
 :::
@@ -607,78 +496,49 @@ These jobs timed communication, not communication with concurrent matrix multipl
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Check the stage with the language-model head
+#### One layout moved layer 37 and reached update 26
 
-**Cue:** The historical profile `777817` showed **631 ms** per combined call on PP3 versus **425–444 ms** on PP0–PP2.
+The historical profile `777817` showed a **631 ms** median combined call on PP3 versus **425–444 ms** on PP0–PP2.
+We moved layer 37 to PP2 and left the language-model head on PP3.
+That changed the layer counts in `--pipeline-model-parallel-layout` from `10/10/11/11` to `10/10/12/10`.
+Signed job `805957` used a fixed seed and `--moe-router-force-load-balancing`.
+It completed **26 finite, unskipped updates** and measured **1,873.87 tokens/s/GPU** over 11–26.
 
-**Check:** Keep PP4/VPP2 and the head on PP3.
-On the historical `10/10/11/11` layout, move layer 37 from PP3 to PP2.
-Record the resulting `10/10/12/10` layout.
-
-**Result:** Signed job `805957` used fixed-seed forced-balanced routing.
-It completed **26 finite, unskipped updates**.
-It measured **1,873.87 tokens/s/GPU** over 11–26.
-This is not a matched layout speedup.
-
-[Layout screen recipe][layout] · [Layout comparison limits][layout-notes]
+[Layout experiment][layout] · [Layout comparison limits][layout-notes]
 :::
 
 ::: {.milestone .launcher}
 [Launcher]{.lane-name}
 
-#### Repeat the stock component setting
+#### The EP16 screen favored 24 SMs and found no chunk winner
 
-**Cue:** One faster median can fall within run-to-run variation.
-
-**Check:** Start fresh processes for each trial.
-Compare the maximum rank completion time for each sample.
-In Stage 1, test **20 → 16 → 24 → 20** with the tuple overrides unset.
-In Stage 2, keep 24 SMs and change one chunk field at a time.
-
-**Result:** At 24 SMs, Stage 1 measured **22.105 ms** versus **25.481–25.647 ms** at stock 20.
-The median was **13.53% lower** than the mean of the stock medians.
-Stage 2 repeated the 24-SM result within **0.32%** with default tuples.
+Stage 1 ran `--moe-deepep-num-sms` at **20 → 16 → 24 → 20** in fresh processes.
+Both `UCCL_EP_DISPATCH_CONFIG` and `UCCL_EP_COMBINE_CONFIG` were unset.
+The median of the worst-rank completion times at 24 SMs was **22.105 ms**.
+That was **13.53% lower** than the mean of the two stock medians, **25.481 ms** and **25.647 ms**.
+Stage 2 held 24 SMs fixed and varied one chunk field at a time.
+The mean of its default medians was within **0.32%** of the Stage 1 result.
 No chunk override beat the faster default repeat.
 
-[SM-count recipe][sms] · [Chunk recipe][chunks]
+[SM-count experiment][sms] · [Chunk experiment][chunks]
 :::
 :::
 
 ::: {.intersection}
-**Next check:** Keep the default tuples.
-Test `--moe-deepep-num-sms 24` against stock `20` on the same Chonk layout and routing.
-The component tests do not show a training gain.
+`805957` was a standalone layout run.
+Historical job `801165` used normal routing, so it was not a matched control.
+This account includes no result for the `8/11/12/11` control (`806022`) or a full Chonk comparison at 24 SMs.
+The EP16 component result did not establish a training gain.
 :::
-
-<details class="case-notes">
-<summary>Case notes: verify the layout control and interpret the EP16 medians</summary>
-
-- Use `resolved.json` to compare `--pipeline-model-parallel-layout` and the routing flags.
-  Keep `--moe-router-force-load-balancing` and the seed fixed.
-  The planned `8/11/12/11` control also moves layers between PP0 and PP1 relative to `805957`.
-  That comparison can test the full layout, not layer 37 alone.
-  Do not use normal-routing job `801165` as the control.
-  This page reports no result for `806022`.
-- Use four nodes and four MI300As per node for the EP16 fixture.
-  Set **8,192 tokens per rank**, latent width **1,792**, and top-8 routing over **256 experts**.
-  Test native FP8 forward dispatch, BF16 combine and backward traffic, and FP32 router-probability gradients.
-  Check the effective tuples and buffer sizes.
-- `--moe-deepep-num-sms` changes launch sizing, not reserved AMD compute units.
-  Stock drift was **0.165 ms**.
-  In Stage 2, the two default medians were **22.198 ms** and **22.155 ms**.
-  Their mean was **22.176 ms**.
-  Keep both `UCCL_EP_DISPATCH_CONFIG` and `UCCL_EP_COMBINE_CONFIG` unset for the next SM-only test.
-
-</details>
 ::::
 :::::
 
 ## Throughput windows {#throughput}
 
-Do not use these standalone runs as matched pairs.
 All three used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
-The source signature, image, routing, and layout are not the same across all runs.
-For each window, divide the total tokens by the elapsed time and GPU count.
+The source signature, image, routing, and layout differed across runs.
+The rates describe each run on its own, not a speedup from one row to another.
+Each rate used the total tokens, elapsed time, and GPU count for that window.
 
 ::: {.throughput-windows}
 | Run | Updates 11–26 | Updates 45–60 |
@@ -696,28 +556,23 @@ The update-2 point uses the cumulative time through update 2.
 
 ![Historical job `789768`: the reported window covers updates 11–26; the run stopped after update 26.](figures/789768-throughput.svg){fig-alt="Throughput rises from about 500 tokens per second per GPU at update 1 to about 1,670 by update 3, then stays around that rate through update 26. No updates after 26 were measured."}
 
-[Download the historical plot data](data/789768-throughput.csv) · [Read the measurement rules][method]
+[Historical plot data](data/789768-throughput.csv) · [Measurement policy][method]
 
-## Open gates {#open-gates}
+## What the runs established {#open-gates}
 
-- **Executed inputs.** Compare `resolved.json` in both runs.
-  Check `launch.json` for the Slurm step.
-  Verify rank placement in the per-rank records.
-  Read `result.json` and `output/checks.json` separately.
-  A clean Slurm exit does not prove parity.
-- **Matched throughput.** Change one input.
-  Keep routing, placement, and warm-cache policy fixed.
-  Repeat the unprofiled runs.
-  Retain every sample in 11–26 and 45–60 for extended tests.
-  Do not fill a missing window with startup or profile samples.
-- **Numerical parity.** Keep the same tolerances in both arms.
-  Check sampled gradients and weights, not only scalar losses.
-  Do not substitute the timing run for the failed image comparison.
-- **Restart and promotion.** Verify checkpoint integrity and resumed training separately.
-  Recheck correctness and throughput on the rebuilt image before you change an image default.
-  Do not promote the refreshed image or change the EP16 default on this evidence alone.
+Full-depth FP8 training went from failing before the first update to completing a 60-update warm run.
+The launcher recorded the inputs in `resolved.json` and the Slurm step in `launch.json`.
+The run outcome in `result.json` and the experiment checks in `output/checks.json` captured different parts of that result.
 
-[Experiment ledger][ledger] · [Chonk optimization backlog][backlog] · [Evidence files][receipts] · [Promotion policy][promotion]
+The full-depth checkpoint trials in this account did not establish restartability.
+The image parity comparison failed even though both arms finished four updates.
+The standalone timings did not establish matched image or layout speedups.
+The EP16 screen measured communication completion time, not training throughput.
+
+The refreshed image did not replace image 910 as the default on the evidence in this account.
+The EP16 component tests did not change the training default.
+
+[Experiment ledger][ledger] · [Chonk optimization backlog][backlog] · [Evidence files][receipts]
 
 [early-image]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#rebuilt-primus-268-apertus-image
 [edf]: https://github.com/boeschf/apertus-amd/blob/main/src/apertus_amd/runs.py#L70-L84
@@ -752,4 +607,3 @@ The update-2 point uses the cumulative time through update 2.
 [receipts]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#outcomes-and-evidence
 [ledger]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md
 [backlog]: https://github.com/boeschf/apertus-amd/blob/main/experiments/CHONK-OPTIMIZATIONS.md
-[promotion]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#promotion-of-confirmed-optimizations-into-images
