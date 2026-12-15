@@ -12,12 +12,14 @@ No data exist for updates 27–60 of this run.
 ## About the retrospective
 
 `index.qmd` records what the project team tried, observed, and concluded.
+The summary before the timeline lists the image changes, Megatron changes, and tuning that the best measured run used.
 The timeline follows Images, Megatron, and Launcher in that order.
 The cards give the main result for each track.
 Performance strips identify the job, update window, routing, and type of comparison for selected training results.
 They do not combine component timings and training results into one trend.
 Expandable notes hold technical details for selected cases.
 The Chonk diagrams compare the early BF16 recipe with the revised native-FP8 execution.
+The head diagrams also distinguish repeated loss reduction from logits replay with saved row statistics.
 `images.qmd` records the inspected image digests, package versions, and the communication paths used in the experiments.
 The page does not prescribe a performance workflow or claim that the gains transfer to other workloads.
 
@@ -37,6 +39,7 @@ Pages does not include these local evidence files:
 | Matched layout jobs `805957` and `806022` | `output/checks.json` in each run linked from the experiment ledger |
 | Matched SM-count jobs `805957` and `806167` | `output/checks.json` in each run linked from the experiment ledger |
 | EP16 `806002` launch sizing and `806007` chunk screen | `ep-tuning-verification.json` in each run linked from the experiment ledger |
+| Saved cross-entropy statistics: component, seed, and standalone `807665` | [Experiment ledger](../experiments/EXPERIMENTS.md#saved-cross-entropy-statistics-standalone-warm-result), with all training samples in `output/checks.json` and the final rank and cache status in `result.json` |
 
 ## Pages setup
 

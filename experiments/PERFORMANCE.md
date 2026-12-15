@@ -66,6 +66,14 @@ Keep checkpoint loading and real-data runs separate from mock-data throughput co
 For the extended KDA baseline, run two 60-update warm-cache repetitions and report both updates 11–26 and the preselected 45–60 window.
 The extension follows timing drift in the initial 26-update run; apply the same duration and windows to subsequent optimization comparisons.
 
+### Best standalone warm screen on MI300A (2026-12-15)
+
+Job `807665` measured **2,031.07 tokens/s/GPU** at **129.067 s/update** over updates **11–26** on 16 nodes / 64 MI300As.
+It used the [saved-cross-entropy recipe](chonk-vpp2-ep24-ce-stats-warm26-primus268/experiment.toml), PP4/VPP2 `10/10/12/10`, EP16, 24 EP SMs, default chunks, and both decoder replays.
+All 26 updates were finite and unskipped.
+See the [verified result](EXPERIMENTS.md#saved-cross-entropy-statistics-standalone-warm-result) for the full source, cache, and rank evidence.
+This single run did not have a replay-on control and is not the two-repeat image qualification.
+
 ### Native FNUZ warm-cache baseline (2026-12-01)
 
 [Job `771648`](../artifacts/experiment-data/runs/chonk-native-fnuz-eager-performance-i910bfcf936d3/20261201T181812Z-8710e213/) measured unprofiled, full-geometry KDA Chonk on 64 MI300A GPUs across 16 Beverin nodes, with S4096/MBS2/GBS4096, the PP0-relief layout, eager NCCL enabled, and the allocator cap off.

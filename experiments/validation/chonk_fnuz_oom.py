@@ -93,9 +93,20 @@ FC2_PRIMUS_REPLAY_OFF = {
 }
 FC2_PRIMUS_STAGE_EP = "chonk-vpp2-stage-ep-rocprof-primus268"
 FC2_PRIMUS_EP24_FLAGS = ("--moe-deepep-num-sms", "24")
+CE_STATS_FLAG = "--lm-head-ce-save-stats"
+CE_STATS_SEED = "chonk-vpp2-ep24-ce-stats-seed-primus268"
+CE_STATS_TIMING = "chonk-vpp2-ep24-ce-stats-warm26-primus268"
+CE_STATS_PROFILES = (CE_STATS_SEED, CE_STATS_TIMING)
+CE_STATS_SOURCE = "da176f7e69dbe85f3c8da92a352aa7e619521e71"
+CE_STATS_SNAPSHOT = (
+    "6cba4c017c269a069f402f5ffffa797c9e53687e",
+    "e7061a122df0344e1faf65e127b59d03b05a4490d611161ec8af0b6712895f2d",
+    "de814a892c6a6e79e26ba3515e73422c9792323ff317817655297f794561584b",
+)
+FC2_EP24_PROFILES = (FC2_PRIMUS_EP24, *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP, *CE_STATS_PROFILES)
 UCCL_EP_TUPLE_OVERRIDES = ("UCCL_EP_DISPATCH_CONFIG", "UCCL_EP_COMBINE_CONFIG")
 FC2_PRIMUS_FORCED_PROFILES = (FC2_PRIMUS_LAYER37, FC2_PRIMUS_FORCED_CONTROL, FC2_PRIMUS_EP24,
-                             *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP)
+                             *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP, *CE_STATS_PROFILES)
 FC2_PRIMUS_PROFILES = (FC2_PRIMUS_SEED, FC2_PRIMUS_PERF, *FC2_PRIMUS_FORCED_PROFILES)
 FC2_PRIMUS_GENERATION = "fa21471d9cc70515d25075b92b4f82022629e77336ff15c2c8c6f2296dd9fbae"
 FC2_PRIMUS_PAYLOAD = "b1b93d3b40758bdfb50c861186f4c464e5a2c9f86f65312c353981e6307e60d6"
@@ -117,8 +128,9 @@ FC2_SIGNED_SNAPSHOT = (
     "3678a14723412b26d9df2c2af063c55c36599d29665163fffa5e39c8ef8b580a",
     "6035039866598c759d46089d97b368d2b270944a388b7f890c771c0f4a139b6a",
 )
-FC2_COLD_SCREENS = (*FC2_STREAM_WAIT_PROFILES, FC2_IMAGE_PARITY, FC2_PRIMUS_SEED)
-PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES, *(p for p in FC2_QUIET_PROFILES if p != FC2_PRIMUS_STAGE_EP))
+FC2_COLD_SCREENS = (*FC2_STREAM_WAIT_PROFILES, FC2_IMAGE_PARITY, FC2_PRIMUS_SEED, CE_STATS_SEED)
+PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES,
+                        *(p for p in FC2_QUIET_PROFILES if p not in (FC2_PRIMUS_STAGE_EP, CE_STATS_SEED)))
 EAGER_ROCPROF = "chonk-pp-balance-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 BATCHED_P2P_ROCPROF = "chonk-pp-balance-batched-p2p-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 VPP4_FIT = "chonk-vpp4-batched-p2p-fit-m0aa4b4f0546b-i910bfcf936d3"
@@ -4450,15 +4462,26 @@ def fc2_quiet_performance_profile(frozen):
         FC2_PRIMUS_FORCED_CONTROL: (FC2_PRIMUS_FORCED_CONTROL_ARGS,),
         FC2_PRIMUS_EP24: (FC2_PRIMUS_LAYER37_ARGS, FC2_PRIMUS_FORCED_CONTROL_ARGS),
         **dict.fromkeys(FC2_PRIMUS_REPLAY_OFF, (FC2_PRIMUS_LAYER37_ARGS,)),
+        **dict.fromkeys(CE_STATS_PROFILES, (FC2_PRIMUS_LAYER37_ARGS,)),
         FC2_PRIMUS_STAGE_EP: (FC2_PRIMUS_LAYER37_ARGS,),
     }.get(name, (FC2_QUIET_ARGS,))
     stream_wait = name in FC2_STREAM_WAIT_PROFILES
     image_parity = name == FC2_IMAGE_PARITY
     primus = name in FC2_PRIMUS_PROFILES
-    seed = name == FC2_PRIMUS_SEED
+    seed = name in (FC2_PRIMUS_SEED, CE_STATS_SEED)
     cold = stream_wait or image_parity or seed
     args = frozen["args"].copy()
-    if name in (FC2_PRIMUS_EP24, *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP):
+    if name in CE_STATS_PROFILES:
+        if args[-1:] != [CE_STATS_FLAG]:
+            raise ValueError("saved CE arm requires the exact appended opt-in flag")
+        args.pop()
+        if any(arg.split("=", 1)[0] == CE_STATS_FLAG for arg in args):
+            raise ValueError("unexpected duplicate saved CE flag")
+        if seed:
+            if option(args, "--train-iters") != str(PROFILE_STEPS):
+                raise ValueError("CE cache seed requires exactly four updates")
+            args[args.index("--train-iters") + 1] = str(PERFORMANCE_WINDOWS[0][1])
+    if name in FC2_EP24_PROFILES:
         if tuple(args[-2:]) != FC2_PRIMUS_EP24_FLAGS:
             raise ValueError("24-SM Chonk run requires the exact appended EP SM override")
         del args[-2:]  # The remaining argv must match the reviewed stock layout.
@@ -4478,7 +4501,7 @@ def fc2_quiet_performance_profile(frozen):
         # Recover the control's argv exactly, including option order.
         args[args.index("--train-iters") + 1] = str(EAGER_PERFORMANCE_STEPS)
         args.append(BATCHED_P2P_FLAG)
-    if cold:
+    if cold and name != CE_STATS_SEED:
         count = args.count(FC2_STREAM_WAIT_FLAG)
         permitted = (0,) if image_parity or seed else (1,) if name == FC2_STREAM_WAIT else (0, 1)
         if (count not in permitted
@@ -4509,6 +4532,13 @@ def fc2_quiet_performance_profile(frozen):
     images = (PRIMUS268_IMAGE,) if primus else (CK_IMAGE, PRIMUS268_IMAGE) if image_parity else (CK_IMAGE,)
     snapshot = tuple(frozen["source_snapshot"][k] for k in ("tree", "sha256", "manifest_sha256"))
     expected_generation = None if cold else FC2_PRIMUS_GENERATION if primus else FC2_QUIET_GENERATION
+    if name in CE_STATS_PROFILES:
+        snapshots, commit = (CE_STATS_SNAPSHOT,), CE_STATS_SOURCE
+    if name == CE_STATS_TIMING:
+        expected_generation = frozen["cache"].get("generation")
+        if (not re.fullmatch(r"[a-f0-9]{64}", expected_generation or "")
+                or expected_generation == FC2_PRIMUS_GENERATION):
+            raise ValueError("CE timing requires an exact new-source cache generation")
     if (frozen["resources"] != resources or frozen["launch"] != {"submit": True, "job_id": None}
             or frozen["procedure"] != procedure
             or frozen["cache"].get("mode") != ("cold" if cold else "warm")
@@ -6178,7 +6208,7 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
             or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
             or ((eager or frozen["experiment"] in FC2_COLD_SCREENS) and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
             or (frozen["experiment"] in (*FC2_QUIET_PROFILES, *FC2_COLD_SCREENS) and "TORCH_LOGS" in os.environ)
-             or (frozen["experiment"] in (FC2_PRIMUS_EP24, *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP)
+             or (frozen["experiment"] in FC2_EP24_PROFILES
                  and any(k in os.environ for k in UCCL_EP_TUPLE_OVERRIDES))
             or int(os.environ["WORLD_SIZE"]) != WORLD
             or sha256(Path("/apertus/source/manifest.json")) != manifest):
@@ -6404,8 +6434,10 @@ def check_timing_screen(run):
     performance = frozen["experiment"] in PERFORMANCE_PROFILES
     if image_parity:
         scope = "four-update stock-batched image qualification arm; offline pair comparison required"
-    elif frozen["experiment"] == FC2_PRIMUS_SEED:
+    elif frozen["experiment"] in (FC2_PRIMUS_SEED, CE_STATS_SEED):
         scope = "four-update cold Primus 26.8 cache seed; not throughput"
+    elif frozen["experiment"] == CE_STATS_TIMING:
+        scope = "standalone warm 26-update saved-CE-statistics screen; not a matched speedup"
     elif parity:
         scope = "four-update P2P numerics arm; offline pair comparison required"
     elif stream_wait:
@@ -6501,10 +6533,16 @@ def check_timing_screen(run):
                 r"(?m)^\s*moe_router_force_load_balancing\s+\.+\s+(\S+)\s*$", rank0_log
             ) != ["True"]:
                 raise ValueError("Chonk run did not report forced-balanced routing")
-            if frozen["experiment"] in (FC2_PRIMUS_EP24, *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP) and re.findall(
+            if frozen["experiment"] in FC2_EP24_PROFILES and re.findall(
                 r"(?m)^\s*moe_deepep_num_sms\s+\.+\s+(\S+)\s*$", rank0_log
             ) != [option(frozen["args"], "--moe-deepep-num-sms", "20")]:
                 raise ValueError("Chonk run did not report the requested EP SM count")
+            if frozen["experiment"] in CE_STATS_PROFILES:
+                for flag, expected in (("lm_head_ce_save_stats", "True"),
+                                       ("moe_resident_fp8_fnuz_recompute_fc1", "True"),
+                                       ("moe_recompute_post_combine", "True")):
+                    if re.findall(rf"(?m)^\s*{flag}\s+\.+\s+(\S+)\s*$", rank0_log) != [expected]:
+                        raise ValueError(f"CE comparison did not report {flag}={expected}")
             if any(not (output / f"buddyinfo-{rank}.txt").stat().st_size for rank in range(0, WORLD, 4)):
                 raise ValueError("missing node startup telemetry")
         hydrated = []
@@ -6555,7 +6593,8 @@ def check_timing_screen(run):
             if generation:
                 row = json.loads((output / f"cache-hydration-rank-{rank}.json").read_text())
                 if (row.pop("rank") != rank or row["generation"] != generation
-                        or (primus_perf and row["sha256"] != FC2_PRIMUS_PAYLOAD)
+                        or (primus_perf and frozen["experiment"] not in CE_STATS_PROFILES
+                            and row["sha256"] != FC2_PRIMUS_PAYLOAD)
                         or (not primus_perf and (performance or frozen["experiment"] in (UPDATE2_EAGER, *WARM_LAYOUT_PROFILES))
                             and row["sha256"] != (FC2_QUIET_PAYLOAD if quiet_fc2
                                                   else FC2_PAD_PAYLOAD if frozen["experiment"] in FC2_PAD_PROFILES

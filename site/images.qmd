@@ -119,8 +119,8 @@ They do not prove that every attention call used AITER or that all shipped kerne
 
 **Use**
 
-: [RCCL component checks][amd-rccl], [image parity comparison][amd-pair], and the [matched layout and EP runs][amd-sms].
-  Training finished, but the image-to-image numerical check failed.
+: [RCCL component checks][amd-rccl], [image parity comparison][amd-pair], the [matched layout and EP runs][amd-sms], and the [standalone saved-statistics job `807665`](index.qmd#saved-ce).
+  The saved-statistics result did not resolve the failed image-to-image numerical check.
 :::
 
 ::: {.image-record}

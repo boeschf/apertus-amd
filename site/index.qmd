@@ -6,7 +6,7 @@ page-layout: full
 ---
 
 ::: {.eyebrow}
-Engineering retrospective · Through 14 December 2026
+Engineering retrospective · Through 15 December 2026
 :::
 
 The work began with Imanol’s Mid-4B mixture-of-experts (MoE) reference.
@@ -18,9 +18,9 @@ The images, Megatron code, and Slurm launcher changed in parallel, first to fit 
 
 ::: {.scorecard}
 ::: {.metric}
-**1,913.94**
+**2,031.07**
 
-tokens/s/GPU on MI300A · updates 11–26 · job `806167`
+tokens/s/GPU on MI300A · updates 11–26 · job `807665`
 :::
 
 ::: {.metric}
@@ -30,7 +30,7 @@ tokens/s/GPU on GH200 · update 3 · Andres’s job `5530059`
 :::
 
 ::: {.metric}
-**87.54%**
+**92.90%**
 
 of the reported GH200 rate
 :::
@@ -42,6 +42,7 @@ The layout, update window, FP8 format, and profiling setup differed.
 :::
 
 ::: {.jump-links role="navigation" aria-label="On this page"}
+- [What made this run possible](#what-made-it-possible)
 - [Three-track timeline](#timeline)
 - [Chonk before and after](#architecture)
 - [Image library inventory](images.qmd)
@@ -50,6 +51,67 @@ The layout, update window, FP8 format, and profiling setup differed.
 - [Energy per token](#energy)
 - [What the runs established](#open-gates)
 :::
+
+## What made this run possible {#what-made-it-possible}
+
+Job `807665` completed 26 finite, unskipped updates on **16 nodes and 64 MI300As**.
+It measured **2,031.07 tokens/s/GPU** over updates **11–26**, the fastest verified standalone MI300A result in this account.
+It ran [branch `experiment/amd-chonk-head-ce-replay`][best-branch] at [commit `da176f7e69db`][best-commit].
+The [diff from the SwissAI base `c56351143a8e`][swissai-diff] has **27 changed files, 3,505 insertions, and 8 deletions**, including tests.
+These are changes in the Megatron repository, not in the image or launcher.
+
+### Image changes
+
+- **Keep the vendor compute stack.** The [Primus 26.8 refresh][image-refresh-source] retained ROCm 10.1, PyTorch 2.14, and Transformer Engine 2.17.1 rather than rebuilding those libraries.
+  The base used system-memory AQL queues to avoid an MI300A startup fault seen with a simple GPU fill.
+- **Ship the Alps communication stack with the image.** The refresh supplied a different RCCL `2.30.4` binary, AWS OFI `1.23.0`, and CXI-enabled libfabric `2.7.0`.
+  RCCL handled pipeline transfers and gradient reduction.
+  The job did not inject host copies of OFI or libfabric.
+- **Build only UCCL expert parallelism on AMD.** UCCL moved from `52d4184` to `fdfd78f`.
+  The build used HIP and CXI, exposed the DeepEP interface, and kept the communication stream under PyTorch ownership so that recorded tensors remained safe after buffer teardown.
+- **Carry the optimizer and a small compiler seed.** Emerging Optimizers moved from `0.3.1` to `0.4.0` for the `md_decoupling` optimizer stack.
+  The image baked only AITER's gfx942 core module to avoid rebuilding it when missing.
+  It did not contain every attention specialization.
+
+### Megatron algorithm and memory changes
+
+- **Keep expert compute and forward dispatch in native FP8.** All six expert matrix multiplications and forward dispatch used E4M3FNUZ.
+  Weights stayed in BF16 between calls; combine and reverse traffic stayed in BF16.
+  Main gradients, expert weight gradients, and router-probability gradients stayed in FP32.
+- **Keep selected replay instead of retaining large tensors.** Backward rebuilt FC1 preactivations and the local post-combine projection and shared-expert addition.
+  Post-combine replay did not repeat expert exchange.
+  Removing either replay caused an out-of-memory failure before update 2 completed.
+  The BF16 reverse-dispatch fence and delayed weight-gradient handling protected tensor lifetimes and gradient readiness.
+- **Limit head memory and avoid a repeated loss reduction.** The untied head used **512-token chunks**, which reduced isolated incremental peak allocation from **9.24 to 4.06 GiB**.
+  The new path saved FP32 row maxima, denominators, and stable target derivatives, not logits or softmax.
+  Backward rebuilt logits and used those statistics to form the loss gradient.
+  It kept the existing tiled weight-gradient calculation.
+- **Fix the FC2 kernel shape and KDA lifetime.** [Andres’s FC2 change][fc2] padded the backward width `1920 → 2048` without changing forward or parameter shapes.
+  The run loaded one [FLA KDA backward module][fla-override] from a separate revision, not the image copy.
+  That lifetime fix reduced isolated peak allocation by **504 MiB**.
+- **Rebalance the pipeline and initialize communication early.** The layout assigned **10/10/12/10** blocks across four physical stages, with two virtual chunks per stage.
+  The workload retained eager RCCL, Imanol’s communicator warmup, and blocking batched pipeline transfers.
+  The benchmark used fixed-seed forced-balanced routing, not a production routing histogram.
+
+### Library tuning and launch settings
+
+- **UCCL EP:** The job used **24 SMs** (12 channels), default dispatch and combine chunks, and CXI after the component screens.
+  The separate 20-to-24-SM training pair measured **2.14% higher throughput** at 24 SMs.
+- **Transformer Engine hipBLASLt and PyTorch TunableOp:** The job loaded two separate [tables from the earlier GEMM tuning run `777797`][gemm-tables], without tuning during training.
+  Transformer Engine used its hipBLASLt table.
+  The PyTorch table selected hipBLASLt `76348` for the head input gradient and rocBLAS for the two BF16-output head weight-gradient tile shapes.
+  The tested Stream-K input-gradient alternative lost all 12 isolated timing pairs.
+- **RCCL and placement:** The job enabled local GPU IPC explicitly and limited both collective and P2P channels to **16**.
+  Earlier rank-0 RCCL allocations fell from **17.6 to 8.4 GiB** with the cap.
+  The launch used preferred-local NUMA placement and retained expert communication overlap.
+- **Private warm state:** A separate seed job published the compiler cache for this source and image.
+  All 64 ranks verified the same read-only generation and used private working copies.
+  Each node also prewarmed its verified Composable Kernel attention object.
+  The timing job did not profile, write checkpoints, publish a cache, or fall back to a cold cache.
+
+The saved-statistics job had no replay-on training control.
+This result does not isolate the gain from one change, resolve the failed image parity check, or change the image default.
+[Run record][saved-ce-result] · [Run recipe][revised-architecture] · [Image library inventory](images.qmd)
 
 ## Three-track timeline {#timeline}
 
@@ -66,6 +128,7 @@ The dates overlap where the work ran in parallel.
 - [FC2 and pipeline trials](#fc2-pipeline)
 - [Image refresh](#image-parity)
 - [Layout and expert exchange](#layout-ep)
+- [Saved loss statistics](#saved-ce)
 :::
 
 ::::: {.timeline}
@@ -582,6 +645,55 @@ Throughput was **2.14% higher** than `805957` in this pair.
 The result did not change a training default.
 :::
 ::::
+
+:::: {.phase}
+::: {.phase-date}
+08 · 15 December 2026
+:::
+
+### Saved cross-entropy statistics removed loss replay {#saved-ce}
+
+::: {.phase-result}
+**Fastest standalone MI300A result**
+
+**2,031.07 tokens/s/GPU**
+
+Job `807665` · updates 11–26 · forced-balanced · no replay-on training control
+:::
+
+::: {.lanes}
+::: {.milestone .images}
+[Images]{.lane-name}
+
+#### The measured image did not change
+
+The job kept refreshed Primus 26.8 image `c6430be1510f…`.
+The failed image numerical comparison remained open.
+:::
+
+::: {.milestone .megatron}
+[Megatron]{.lane-name}
+
+#### The head saved row statistics, not logits
+
+Backward still rebuilt the logits.
+It no longer replayed the cross-entropy reduction.
+In a separate one-GPU test, median whole-head time fell from **232.287 to 201.078 ms** over 12 pairs, with **96 KiB** more peak allocation.
+This measured the head, not training throughput.
+:::
+
+::: {.milestone .launcher}
+[Launcher]{.lane-name}
+
+#### A separate seed supplied the warm cache
+
+Seed `807603` published **3,307 files**.
+Job `807665` verified the generation on all 64 ranks, completed 26 finite updates with no skips, and completed cleanup on all 16 nodes.
+
+[Saved-statistics component test][saved-ce-component] · [Full run record][saved-ce-result]
+:::
+:::
+::::
 :::::
 
 ## Chonk before and after {#architecture}
@@ -589,7 +701,7 @@ The result did not change a training default.
 The model kept 42 decoder blocks and a hidden width of 3,584.
 It uses 31 Kimi Delta Attention (KDA) blocks and 11 grouped-query attention (GQA) blocks.
 The first three blocks have a dense MLP; the other 39 use a mixture of experts.
-The diagrams compare the [early AMD BF16 recipe][bf16-architecture] with the [24-SM AMD run][revised-architecture].
+The diagrams compare the [early AMD BF16 recipe][bf16-architecture] with the [saved-statistics AMD run][revised-architecture].
 They show how execution changed, not a matched speed comparison.
 
 :::: {.architecture-grid}
@@ -606,7 +718,40 @@ They show how execution changed, not a matched speed comparison.
 
 1. **Token IDs → embedding.** Same sequence length and hidden width.
 2. **Same 42 decoder blocks.** Native FP8 routed-expert math and dispatch; replay selected activations and projections during backward instead of keeping all their intermediates.
-3. **Final RMSNorm → chunked language-model head.** Project and compute the same full-vocabulary loss in chunks of at most **512 tokens**. Rebuild each chunk’s logits in backward and tile the weight-gradient computation. The vocabulary is not split across ranks.
+3. **Final RMSNorm → chunked language-model head.** Project and compute the same full-vocabulary loss in chunks of at most **512 tokens**.
+   Save row statistics in forward.
+   Rebuild logits, not the loss reduction, in backward.
+   The vocabulary is not split across ranks.
+:::
+::::
+
+### Inside the chunked cross-entropy
+
+Both paths project each token chunk to the full vocabulary.
+The difference is what forward keeps and what backward repeats.
+
+:::: {.architecture-grid}
+::: {.architecture-panel}
+**Earlier chunked head · `806167`**
+
+1. **Forward:** Compute logits and cross-entropy for each chunk.
+   Discard the chunk logits.
+2. **Backward:** Rebuild the logits.
+   Run the cross-entropy reduction again.
+3. **Gradients:** Form the logits gradient.
+   Compute the input gradient and the tiled weight gradient.
+:::
+
+::: {.architecture-panel .architecture-revised}
+**Chunked head with saved statistics · `807665`**
+
+1. **Forward:** Compute BF16 logits and cross-entropy.
+   Save the FP32 row maximum, shifted exponential sum, and stable target derivative for each token.
+   Discard the chunk logits.
+2. **Backward:** Rebuild the BF16 logits.
+   Read the saved statistics instead of repeating the loss reduction.
+3. **Gradients:** Form the logits gradient.
+   Use the same input-gradient GEMM and tiled weight-gradient path.
 :::
 ::::
 
@@ -657,7 +802,7 @@ Counts exclude both.
 | AMD recipe | PP0 | PP1 | PP2 | PP3 |
 |---|---:|---:|---:|---:|
 | Early BF16 | 3 + 5 | 6 + 6 | 6 + 6 | 5 + 5 |
-| Revised native FP8 (`806167`) | 4 + 6 | 4 + 6 | 5 + 7 | 5 + 5 |
+| Revised native FP8 (`807665`) | 4 + 6 | 4 + 6 | 5 + 7 | 5 + 5 |
 
 The revised run used microbatch 2, global batch 4,096, and expert parallelism across 16 ranks per stage.
 The dense MLP width also changed from 17,280 to 8,960, and the timing run used fixed-seed forced-balanced routing instead of the early quantile-balancing policy.
@@ -671,9 +816,9 @@ The 24-SM setting applied to expert communication, not the pipeline or the model
 
 The table covers jobs that reached update 26.
 Andres’s four-update run and its reproduction measured **1,744.88** and **1,747.16 tokens/s/GPU** on updates 3–4, not on updates 11–26.
-All five jobs in the table used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
+All six jobs in the table used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
 Job `805957` was the reference for two matched comparisons: layout versus `806022` and SM count versus `806167`.
-Jobs `789768` and `801165` were standalone runs.
+Jobs `789768`, `801165`, and `807665` were standalone runs.
 Each rate used the total tokens, elapsed time, and GPU count for updates 11–26.
 
 ::: {.throughput-windows}
@@ -684,6 +829,7 @@ Each rate used the total tokens, elapsed time, and GPU count for updates 11–26
 | `805957` · refreshed image · forced-balanced · layout `10/10/12/10` · 20 SMs | 1,873.87 tokens/s/GPU (139.894 s/update) |
 | `806022` · refreshed image · forced-balanced · layout `8/11/12/11` · 20 SMs | 1,678.19 tokens/s/GPU (156.206 s/update) |
 | `806167` · refreshed image · forced-balanced · layout `10/10/12/10` · 24 SMs | 1,913.94 tokens/s/GPU (136.966 s/update) |
+| `807665` · same image, layout and 24 SMs · forced-balanced · saved loss statistics | **2,031.07 tokens/s/GPU (129.067 s/update)** |
 
 : Aggregate tokens/s/GPU and mean seconds per update for updates 11–26.
 :::
@@ -706,13 +852,13 @@ The training logs confirm the rates behind [Andres’s PR #5][gh200-pr] and [PR 
 | Andres’s GH200 reference `5530059` | Update 3 | 119.901 | 2,186.34 |
 | Andres’s GH200 reproduction `5532525` | Update 3 | 120.521 | 2,175.08 |
 | Andres’s padded MI300A `777846` | Updates 3–4 | 150.236 | 1,744.88 |
-| Fastest verified MI300A `806167` | Updates 11–26 | 136.966 | 1,913.94 |
+| Fastest verified MI300A `807665` | Updates 11–26 | 129.067 | 2,031.07 |
 
 : Mean seconds per update and aggregate throughput over each listed window.
 :::
 
-The fastest MI300A run logged **9.69% higher throughput** than Andres’s earlier MI300A run and reached **87.54% of his GH200 reference**.
-It used a warm cache, the `10/10/12/10` layout, the refreshed image, and 24 EP SMs.
+The fastest MI300A run reached **92.90% of Andres’s logged GH200 rate**.
+It used a warm cache, the `10/10/12/10` layout, the refreshed image, 24 EP SMs, and saved cross-entropy statistics.
 The historical layouts were `10/10/11/11`.
 The windows and startup conditions differ; the GH200 run also used a different FP8 format and profiling setup.
 These ratios describe measured runs, not a matched speedup or a hardware-only comparison.
@@ -720,13 +866,14 @@ These ratios describe measured runs, not a matched speedup or a hardware-only co
 For attribution, Andres compared the separate MI300A trace `777860` with the GH200 trace `5530059`.
 In that comparison, PP3 spent **82 vs. 34 ms** per call on FP8 expert matrix multiplications and **169 vs. 84 ms** waiting for expert-parallel peers, on MI300A and GH200 respectively.
 The ideal schedule bubble was **1.2%** on both.
-Those profile figures do not measure the later `806167` timing run.
+Those profile figures do not measure `806167` or `807665`.
 
 ## Energy per token {#energy}
 
 Beverin and Daint recorded [whole-allocation node energy][slurm-energy].
 The totals include startup, warm-up, and teardown.
-The GH200 reference finished four updates, while the fastest MI300A run finished 26.
+The GH200 energy record covers job `5530059` with four updates.
+The later MI300A energy record covers job `806167` with 26 updates, not `807665`.
 We keep the [allocation records][energy-records] but do not use them to rank the platforms.
 
 A steady-state comparison would measure whole-node energy over the same warm, unprofiled training window on both systems.
@@ -743,6 +890,7 @@ The full-depth checkpoint trials in this account did not establish restartabilit
 The image parity comparison failed even though both arms finished four updates.
 The layout pair measured the effect of placement on this workload, but did not measure an image speedup.
 The EP16 screen measured communication completion time; the separate SM-count pair measured training throughput.
+The saved-statistics result was the fastest standalone MI300A run in this account, not a matched training gain.
 
 The refreshed image did not replace image 910 as the default on the evidence in this account.
 The EP16 component tests did not change the training default.
@@ -754,7 +902,15 @@ The EP16 component tests did not change the training default.
 [mid-reference]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#mid-4b
 [kda-baseline]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#kda-chonk-baseline-primary-target
 [bf16-architecture]: https://github.com/boeschf/apertus-amd/blob/main/experiments/moe-chonk-kda-m1072583a9632-icb5a384016a9/experiment.toml
-[revised-architecture]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-vpp2-uccl-ep24-warm26-primus268/experiment.toml
+[revised-architecture]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-vpp2-ep24-ce-stats-warm26-primus268/experiment.toml
+[best-branch]: https://github.com/boeschf/Megatron-LM-MoE/tree/experiment/amd-chonk-head-ce-replay
+[best-commit]: https://github.com/boeschf/Megatron-LM-MoE/commit/da176f7e69dbe85f3c8da92a352aa7e619521e71
+[swissai-diff]: https://github.com/boeschf/Megatron-LM-MoE/compare/c56351143a8e15899ef3d7d7f97867772f8e0e5c..da176f7e69dbe85f3c8da92a352aa7e619521e71
+[image-refresh-source]: https://github.com/boeschf/alps-extended-images/commit/d0e6f782c608d5bb1075609ed9196140ea8b7750
+[fla-override]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-swissai-resident-fnuz-i910bfcf936d3/EXECUTION.md#765106-result-kda-backward-release-passed-parity-and-reduced-peak-allocation
+[gemm-tables]: https://github.com/boeschf/apertus-amd/tree/main/experiments/inputs/gemm-tuning/777797
+[saved-ce-result]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#saved-cross-entropy-statistics-standalone-warm-result
+[saved-ce-component]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-lm-head-ce-stats-benchmark-primus268/experiment.toml
 [compilation]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#compilation-and-performance-work
 [native]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#swiss-ai-chonk-alignment-and-native-fnuz-qualification
 [matched-send]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-swissai-resident-fnuz-i910bfcf936d3/EXECUTION.md#762041-matched-p2p-trace-stage-2-did-not-reach-the-forward-send

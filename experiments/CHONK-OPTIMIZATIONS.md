@@ -11,6 +11,9 @@ Do not treat it as a matched image speedup or a resolution of the failed image p
 Use fixed-seed **forced-balanced routing** by default in Chonk performance benchmarks; non-forced routing is an explicitly justified exception, not another arm of an optimization comparison.
 `801165` remains historical normal-routing context, not a matched control for the forced-balanced series.
 
+The [best standalone forced-balanced screen](EXPERIMENTS.md#saved-cross-entropy-statistics-standalone-warm-result), `807665`, used saved CE statistics on `da176f7e69db` and measured **2,031.07 tokens/s/GPU** over **11–26** on 64 MI300As.
+It does not replace `806167` in the matched 20-vs-24-SM comparison or resolve image parity.
+
 Hold stock blocking batched PP, eager RCCL, `NCCL_P2P_DISABLE=0`, CXI, EP/grad-reduce overlap, delayed wgrad, and the current lifetime protections fixed except for the single change under test.
 Preserve native E4M3FNUZ in the six expert GEMMs and forward dispatch, BF16 resident weights and reverse communication, and FP32 main gradients, expert wgrad, and router-probability gradients.
 Keep profiling separate from uninstrumented throughput, and retain every sample in the matched warm 11–26 and 45–60 windows.
@@ -23,7 +26,7 @@ Keep profiling separate from uninstrumented throughput, and retain every sample 
 | 2 | **Pipeline stage and virtual-chunk balance** | `10/10/12/10` won the [matched layout screen](#2-pipeline-stage-and-virtual-chunk-balance). PP3 still had the longest median host call in the bounded profile. No generic layout sweep or VPP4 rerun. |
 | 3 | **UCCL EP dispatch/combine** | [Component screens](#3-uccl-ep-tuning-knobs) found no chunk winner; the matched training screen measured **+2.14%** at 24 SMs. PP3's forward notification kernel usually starts near host submission but accumulates **0.864 s** of GPU activity per sampled window. Cached backward dispatch also has local queue delay. The capture cannot split remote readiness from in-kernel protocol progress. |
 | 4 | **Async pipeline P2P** | Old variants parked: async batching failed training parity, stock unbatched overlap slowed the partial window and OOMed, and stream-wait-only OOMed before parity finished. Review a new design with producer/consumer ordering, storage lifetime, and final drain; consider directional communicators independently only when the trace justifies them. |
-| 5 | **LM head and cross-entropy** | Keep token chunking (isolated incremental peak **9.24→4.06 GiB**). The operator profile measured **1.924 s** per sampled PP3 window, of which **1.506 s** is backward. Prefer an isolated backward-operator comparison that holds chunk size and memory behavior fixed. |
+| 5 | **LM head and cross-entropy** | Keep 512-token chunking (isolated incremental peak **9.24→4.06 GiB**) and dgrad `76348`. In the [offline wgrad breakdown](EXPERIMENTS.md#offline-lm-head-weight-gradient-breakdown), separate FP32 adds measured **288.119 ms** versus **276.379 ms** for tile GEMMs per PP3 window. [Test direct FP32 accumulation](#fused-lm-head-weight-gradient-plan) without a BF16 temporary. |
 | 6 | **Less recomputation** | Marked replay outside the head used **0.710 s** per sampled PP3 window, including **0.221 s** for the FC1 replay GEMM and **0.072 s** for local post-combine replay. These two rollback arms need no source change; check each separately before spending full-layout memory. See the [replay test plan](#replay-test-plan). |
 | 7 | **Exact-shape GEMMs** | Keep the bitwise-checked FC2 `1920→2048` padding. The three FC2 GEMM families each occupy **0.104–0.132 s** per sampled PP3 window. Inspect the measured head/dense path before reopening expert-kernel tuning. |
 | 8 | **KDA and global attention** | Attribute short-convolution backward, recurrence, and packing separately. Consider convolution-copy removal or internal `11036→11040` stride padding without changing model/checkpoint shapes. Treat head-dim-128 Q/K norm as its own experiment, and require an actual kernel change for global attention. |
@@ -40,10 +43,54 @@ The [descriptor-only result](EXPERIMENTS.md#bounded-ep-lm-head-and-replay-attrib
 The [warm one-MI300A benchmark](EXPERIMENTS.md#bounded-ep-lm-head-and-replay-attribution) `807222.2` measured **1.9448 ms** for `76348` and **1.9613 ms** for `84216`.
 Stream-K was slower in all 12 pairs even though both passed the FP32 reference and Torch allocator checks.
 Keep `76348` and do not schedule a training screen for `84216`.
+The offline wgrad reduction found a median **51.17%** of the GEMM-plus-add activity in the add, with little gap between tile dispatches in typical windows.
+Prioritize direct FP32 accumulation over a launch-count-only tile sweep.
+Keep the same FP32 accumulator, final BF16 gradient cast, and original autograd/DDP return path.
+Dropping the BF16 partial round trip changes the arithmetic, so use an independent reference rather than requiring the old weight gradient bit for bit.
 No recorded head GPU work overlapped EP in these windows.
 Keep chunk size, FC2 padding, replay, and the EP runtime fixed.
 Keep standalone RMSNorm parked.
 Design review for **4** can proceed independently, but this backlog does not authorize a launch.
+
+## Fused LM-head weight-gradient plan
+
+**Change one operation.**
+Replace `dw_tile.add_(dlogits_tile.T @ x)` with a GEMM that updates the existing FP32 tile in place.
+Keep both operands BF16 and compute `dw_tile += matmul_fp32(dlogits_tile.T, x)` without writing a BF16 or FP32 partial tile.
+Keep accumulator zero-fill, tile order, the final BF16 cast, and autograd/DDP unchanged.
+Keep saved CE statistics enabled in both arms, along with the same logits replay, 512-token chunk, input-gradient `76348`, and decoder replays.
+Do not enable global gradient-accumulation fusion.
+
+1. **Qualify the exact hipBLASLt descriptors.**
+   Use pinned Primus 26.8 on `gfx942`, column-major NT, `M=3584`, `N=8192` or `3456`, `K=512`, and `lda/ldb/ldc/ldd=3584/200064/3584/3584`.
+   Use BF16 A/B, FP32 compute/scalars and FP32 C/D, `alpha=1`, `beta=1`, and identical C/D pointers.
+   Verify the exact layouts, pointer alignments at every tile offset, and in-place support; do not pack `dlogits` for the probe.
+   Query a short heuristic list under the verified workspace budget; record algorithm IDs, selected kernels, and scratch sizes for both shapes.
+   The existing BF16-output TunableOp rows select rocBLAS and do not apply to this signature.
+   **Result:** Step `807222.6` returned eight eligible candidates per shape, all with zero reported workspace.
+   This clears descriptor support only; check actual pointer aliasing and keep the two shape shortlists separate.
+   If hipBLASLt has no eligible candidate for either shape, check `rocBLAS gemm_ex` with the same precision and aliasing contract before considering a custom kernel.
+   Do not silently fall back from the candidate path.
+2. **Check correctness and storage on one MI300A before timing.**
+   Check both shapes with zero and nonzero starting accumulators, repeated additions across all 16 chunks, and cancellation cases.
+   Compare all entries against a bounded tiled FP32 reference and use independent FP64 spot checks where accumulation order or cancellation matters.
+   Compare and report the old BF16-partial error against the same references; expect possible wgrad differences, not loss or input-gradient changes.
+   Check the FP32 accumulator before the existing BF16 return cast and the returned BF16 gradient after it.
+   Verify use on the current Torch stream, including a non-default stream, bounded workspace reuse, and correct lifetimes without an added synchronization in the operation.
+   Reject any candidate that allocates a staged partial or packing buffer, or regresses peak memory once all native workspace is included.
+   **Result:** Step `807222.7` passed all 32 in-place checks (512 GEMMs) across both shapes and both accumulator cases.
+   All 16 IDs remain eligible for the shape screen; this does not establish a speed or peak-memory result.
+3. **Time the survivor with saved CE statistics on both paths.**
+   Measure paired GEMM-plus-add versus direct accumulation at the two exact shapes; keep only the strongest verified choice for each shape.
+   Compare full head forward plus backward on one MI300A with warm caches, 12 counterbalanced pairs, GPU events, synchronized wall time, and every sample retained.
+   Proposed advance gate: at least **3% lower paired median whole-head time**, at least **10 of 12** wins, and no peak-memory regression or numerical failure.
+   Pin the winning IDs and workspace contract to the verified image and path; do not edit the existing TE or Torch tuning tables.
+4. **Integrate and screen only a component winner.**
+   Prepare one opt-in change in a dedicated worktree on `da176f7e69db`; the user stages, signs, commits, and pushes it.
+   Any training screen needs the new committed source's compatible warm cache and separate exact launch approval.
+   Use the current PP4/VPP2 `10/10/12/10`, 24 EP SMs, default chunks, and the same 16 pinned nodes; retain both decoder replays and all native precision and transport settings.
+   Use ordinary logs for the 26-update screen and report **11–26**; no fit arm, profiling, checkpoint I/O, publication, or cold fallback in timing.
+   A claim about a training speedup would need a separately approved matched control with saved CE stats and the old wgrad path, not a CE replay-on arm.
 
 ## Replay test plan
 
@@ -81,6 +128,11 @@ Keep both replays enabled at the current layout and memory budget; neither arm r
    Check the forward/replayed BF16 logits, loss, logits gradient, and head input and weight gradients for ordinary, dominant-target, and zero or non-unit upstream gradients.
    Then measure the full forward-plus-backward head and peak allocation on one MI300A so moving work into forward cannot look like a net win.
    Review unstaged source changes before user signing; a candidate launch must use an approved frozen signed snapshot, not a dirty worktree.
+   The local prototype uses `--lm-head-ce-save-stats`; eager and compiled CPU checks passed for loss, logits gradient, and head gradients.
+   The user signed `da176f7e69db`, and the [one-MI300A benchmark](chonk-lm-head-ce-stats-benchmark-primus268/experiment.toml) passed as `807222.5`.
+   Full-head median time fell from **232.287 to 201.078 ms**, with **12 of 12 pairs** faster, zero measured head-gradient error, and only **96 KiB** more incremental peak allocation.
+   The subsequent standalone warm run `807665` measured **2,031.07 tokens/s/GPU** over **11–26** with both decoder replays enabled.
+   No CE replay-on control was run, and the screen does not establish a general memory margin.
 4. **Time only survivors.**
    Compare each survivor against a fresh matched warm control on the same 16 hosts with exactly one change, 26 finite unskipped updates, and ordinary logs only; retain every sample and report **11–26**.
    Keep diagnostics and timing separate and disallow cold fallback, cache publication, allocator caps, and checkpoint I/O in timing arms.

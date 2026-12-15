@@ -963,6 +963,53 @@ Both arms passed the FP32 reference check before and after timing, with relative
 Neither arm increased the Torch allocator peak above its pre-launch level, and both used the same 28 MiB required workspace.
 Keep `76348`; do not spend a Chonk training allocation on `84216` based on this result.
 
+##### Offline LM-head weight-gradient breakdown
+
+The [offline reducer](validation/chonk_head_wgrad_reduce.py) used the retained `807312` ROCpd databases read-only.
+It matched 256 backward calls across 32 PP3 rank/update windows (16 ranks, updates 3 and 4), with eight head backward calls per 16-call window.
+Every backward call had 16 token chunks, each with 24 full vocabulary tiles of 8,192 rows and one tail of 3,456 rows.
+The launch stack, kernel symbol, and grid matched every BF16 tile GEMM to its following FP32 in-place add on the same GPU queue.
+The GEMM union agrees with the previous reduction in all 32 windows.
+
+| Activity | Launches per PP3 window | Median GPU union per window |
+|---|---:|---:|
+| Tile GEMMs | 3,200 | 276.379 ms |
+| FP32 tile adds, including BF16 input conversion | 3,200 | 288.119 ms |
+| GEMMs + adds | 6,400 | 563.341 ms |
+| FP32 accumulator zero-fill | 16 | 6.476 ms |
+| Final FP32-to-BF16 gradient cast | 16 | 10.586 ms |
+| All of the above | 6,432 | 580.352 ms |
+
+The median within-window add share of the GEMM-plus-add union was **51.17%**.
+Full-tile medians were **84.96 µs** for the GEMM and **92.54 µs** for the add (medians of rank-window medians).
+The median sum of positive gaps was **1.22 µs** from GEMM to add and **2.64 µs** from add to the next GEMM within a chunk; the largest add-to-GEMM gap sum in one window was **4.19 ms**.
+Small reported timestamp overlaps on the same queue are not concurrency evidence; use interval unions, not the sum of independently reduced medians.
+These are pre-saved-CE profile measurements, not time exposed on the update critical path.
+
+The [reduction receipt](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T094136Z-d0109a40/head-wgrad-reduction.json) retains every rank window and backward-call subtotal.
+To reproduce it, use a Python 3.11 or newer interpreter with SQLite support:
+
+```bash
+run=artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T094136Z-d0109a40
+python3.11 experiments/validation/chonk_head_wgrad_reduce.py "$run" "$run/head-wgrad-reduction-repeat.json"
+```
+
+A custom epilogue could preserve BF16 partial rounding while removing the staged tile.
+The [selected first experiment](CHONK-OPTIMIZATIONS.md#fused-lm-head-weight-gradient-plan) instead tests direct FP32 GEMM accumulation: it deliberately removes that rounding point and checks the result against independent references.
+The next measurement would be a separate whole-head component comparison, with gradient checks and peak memory, not a training launch.
+
+The [descriptor-only FP32 wgrad probe](chonk-lm-head-fp32-wgrad-support-primus268/experiment.toml) ran as approved step `807222.6` on one MI300A.
+It completed in 21 s with `0:0` and a passing rank record.
+The [support receipt](../artifacts/primus268-qualification/runs/chonk-lm-head-fp32-wgrad-support-primus268/20261215T152721Z-1fda146f/output/0/hipblaslt-wgrad-support.json) records hipBLASLt `1.4.1` (`39d8d603`) and eight eligible BF16-input/FP32-output algorithms for each of `N=8192` and `N=3456` at the exact stride and `beta=1`.
+All 16 report **zero workspace** under the 80 MiB Torch budget.
+The first-ranked IDs are `95986` and `96164`, not measured winners.
+The query did not launch GEMMs or establish in-place C/D aliasing, numerical accuracy, peak allocation, or timing.
+The approved [in-place correctness probe](chonk-lm-head-fp32-wgrad-alias-primus268/experiment.toml), step `807222.7`, completed in 21 s with `0:0` and a passing rank record.
+All 16 candidates passed both accumulator cases on a non-default Torch stream: **32 checks and 512 GEMMs**, with no out-of-tolerance FP32 or FP64 spot values and no guard-row changes.
+The largest absolute errors across these fixtures were **7.63e-6** against the tiled FP32 reference and **2.81e-6** against the FP64 spot reference; the BF16-partial expression reached **3.61e-2** and **1.89e-2**, respectively.
+The [alias receipt](../artifacts/primus268-qualification/runs/chonk-lm-head-fp32-wgrad-alias-primus268/20261215T153336Z-a415d4ef/output/0/wgrad-alias-checks.json) records the final BF16 casts and all per-candidate checks.
+This was a correctness probe, not a performance or peak-memory result.
+
 The direct decoder replay screens use the same 16-node PP4/VPP2, 24-SM warm timing setup as `806167` and differ from it by one flag removal each.
 The [FC1-off recipe](chonk-vpp2-ep24-fc1-off-warm26-primus268/experiment.toml) retains local post-combine replay.
 The [post-combine-off recipe](chonk-vpp2-ep24-post-combine-off-warm26-primus268/experiment.toml) retains FC1 replay.
@@ -976,6 +1023,56 @@ The [rank log](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-post-co
 The [launcher log](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-post-combine-off-warm26-primus268/20261215T124303Z-6a5f4f8c/output/launcher.log) records two OOM kills in step `807511.0` and an out-of-memory exit on `nid002924` (PP0, ranks 8–11) before update 2 completed.
 The job failed after 13 minutes 25 seconds and did not reach the 11–26 timing window.
 Keep both replays enabled at this layout and memory budget; neither rollback produced a steady-state throughput result.
+
+The [saved-CE-statistics benchmark](chonk-lm-head-ce-stats-benchmark-primus268/experiment.toml) compares stock loss replay with the saved-row-statistics path from signed Megatron `da176f7e69db` on one MI300A.
+Both arms use the full Chonk head shape, the 512-token chunk, and the same load-only TunableOp entries.
+The [frozen command](../artifacts/primus268-qualification/runs/chonk-lm-head-ce-stats-benchmark-primus268/20261215T133619Z-bdefd969/review.json) measures 12 counterbalanced pairs of whole-head forward and backward after private compiler warm-up.
+The probe checks logits replay, dominant-target gradients, full-head loss and gradients, and incremental peak allocated bytes separately from timing.
+It does not train the decoder or publish a cache.
+Step `807222.3` failed before the benchmark process started: Enroot could not create the missing `/apertus/source` mount point under the read-only outer bind.
+The [replacement review](../artifacts/primus268-qualification/runs/chonk-lm-head-ce-stats-benchmark-primus268/20261215T133901Z-79d0026b/review.json) pre-creates the mount point and retains the same benchmark inputs and resource limits.
+Step `807222.4` mounted the image and staged the source, but the benchmark never started because the recipe lacked an explicit `args` list.
+The read-only outer bind also prevented the runner from writing its final result.
+The [corrected launch review](../artifacts/primus268-qualification/runs/chonk-lm-head-ce-stats-benchmark-primus268/20261215T134240Z-7243a004/review.json) uses standard EDF mounts, explicit empty arguments, and a CPU-tested receipt checker, without changing the signed workload.
+Step `807222.5` completed on `nid002772` in 93 seconds with exit `0:0`, a passing rank-zero result, and completed cleanup.
+The [benchmark receipt](../artifacts/primus268-qualification/runs/chonk-lm-head-ce-stats-benchmark-primus268/20261215T134240Z-7243a004/output/ce-stats-benchmark.json) retains all 24 samples.
+The median full-head forward-plus-backward event time fell from **232.287 to 201.078 ms** (**13.44% lower**, median paired speedup **1.1576×**).
+Saved statistics won **12 of 12 pairs**; synchronized wall medians were **232.314 and 201.104 ms**, respectively.
+BF16 logits replay was bitwise equal, the max loss difference was **2.8610e-6**, and both measured head-gradient differences were zero.
+The incremental PyTorch peak increased by exactly **98,304 bytes (96 KiB)**, the saved-statistics tensor size for one microbatch, and endpoint reservation was unchanged.
+The compiled graph count remained 16 from the end of priming through measurement.
+This is an isolated head result, not a training speedup or proof of 16-node headroom.
+
+The [full-layout saved-CE seed](chonk-vpp2-ep24-ce-stats-seed-primus268/experiment.toml) uses `da176f7e69db` with saved statistics enabled and both decoder replays on.
+The signed archive changes the compiler-cache identity, so the `806167` generation cannot hydrate the new source.
+The approved [frozen seed command](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-ce-stats-seed-primus268/20261215T135346Z-008ad17c/review.json) started as `807603` on the 16 pinned nodes and requests four finite updates before publishing its cache separately from timing.
+Job `807603` completed all four finite, unskipped updates, passed 64 rank checks, and completed cleanup on all 16 nodes in **26 min 47 s**.
+Updates 3 and 4 logged **1,983.82** and **1,994.59 tokens/s/GPU**, respectively; these are seed observations, not a benchmark window.
+The published generation `b5ef701fc41398f6e48e9720f873effe572970ca4272cb3b84e9b61169bef5ca` passed archive, manifest, and compiler-object checks with **3,307 files**, including the fused saved-CE gradient object.
+The [standalone warm recipe](chonk-vpp2-ep24-ce-stats-warm26-primus268/experiment.toml) requests 26 saved-statistics updates, reporting updates 11–26, with no replay-on comparison arm.
+The approved [frozen timing launch](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-ce-stats-warm26-primus268/20261215T142402Z-5dae0ecb/review.json) pins this generation and started as `807665` at 14:28:27 UTC on all 16 pinned nodes.
+
+##### Saved cross-entropy statistics: standalone warm result
+
+Job `807665` completed at 15:34:51 UTC in **1 h 6 min 24 s**; Slurm recorded `COMPLETED 0:0` for the allocation and training step.
+The [timing checks](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-ce-stats-warm26-primus268/20261215T142402Z-5dae0ecb/output/checks.json) retain all **26 finite, unskipped updates** and all **64** rank and cache checks.
+The [final result](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-ce-stats-warm26-primus268/20261215T142402Z-5dae0ecb/result.json) confirms cleanup on **16 nodes**, exact warm hydration, and no cache publication.
+The frozen inputs and live records verify the source, native FNUZ options, CXI, CK, 24 EP SMs, fixed-seed forced-balanced routing, eager RCCL, blocking batched PP, and both decoder replays.
+The run used 64 MI300As, S4096/MBS2/GBS4096, PP4/VPP2 `10/10/12/10`, EP16, and default UCCL chunk tuples.
+It did not perform checkpoint I/O or use a cold fallback.
+
+| Window | Aggregate tokens/s/GPU | Mean s/update | Median s/update | Min–max s/update |
+|---|---:|---:|---:|---:|
+| 11–26 | **2,031.07** | 129.067 | 129.094 | 128.817–129.315 |
+
+This is the highest verified standalone MI300A Chonk result in the ledger.
+The earlier matched SM-count arm `806167` recorded **1,913.94** over the same window.
+No replay-on control was run for `807665`; the two rates do not isolate the saved-statistics change or establish repeatability.
+The result does not resolve image parity, qualify restart, or justify a production default change.
+
+The best-performing [Megatron branch](https://github.com/boeschf/Megatron-LM-MoE/tree/experiment/amd-chonk-head-ce-replay) ran [`da176f7e69db`](https://github.com/boeschf/Megatron-LM-MoE/commit/da176f7e69dbe85f3c8da92a352aa7e619521e71).
+The tree-to-tree diff from its SwissAI base `c56351143a8e15899ef3d7d7f97867772f8e0e5c` contains **27 changed files, 3,505 insertions, and 8 deletions**, including validation code.
+The saved-statistics commit alone changes **5 files, with 195 insertions and 15 deletions**, relative to Andres’s FC2-padding parent `07e5bd2a4001`.
 
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.

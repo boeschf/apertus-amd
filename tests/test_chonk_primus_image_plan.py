@@ -173,6 +173,38 @@ def test_ep24_recipe_uses_the_measured_winning_layout():
     assert all(baseline[k] == tuned[k] for k in baseline.keys() - {"args", "experiment", "validation"})
 
 
+def test_saved_ce_seed_and_timing_preserve_the_ep24_workload():
+    stock = resolve_forced_arm(V["FC2_PRIMUS_EP24"])
+    cold = resolve(ROOT / "experiments" / V["CE_STATS_SEED"], site=ROOT / "config.toml", submit=True,
+                   reservation="cscs", nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True,
+                   cpus_per_task=48, cpu_bind="map_ldom:0,1,2,3", time=V["PROFILE_TIME"], cache_mode="cold")
+    cold["source_snapshot"] = dict(zip(
+        ("tree", "sha256", "manifest_sha256"), V["CE_STATS_SNAPSHOT"], strict=True))
+    assert V["timing_screen_profile"](cold)
+    expected = [*stock["args"], V["CE_STATS_FLAG"]]
+    expected[expected.index("--train-iters") + 1] = "4"
+    assert cold["args"] == expected
+    assert cold["source"]["commit"] == V["CE_STATS_SOURCE"]
+    assert all(cold[k] == stock[k] for k in ("image", "environment", "prepare", "entrypoint", "gemm_tuning"))
+    assert V["CE_STATS_SEED"] not in V["PERFORMANCE_PROFILES"]
+
+    warm = resolve(ROOT / "experiments" / V["CE_STATS_TIMING"], site=ROOT / "config.toml", submit=True,
+                   reservation="cscs", nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True,
+                   cpus_per_task=48, cpu_bind="map_ldom:0,1,2,3", time=stock["resources"]["time"],
+                   cache_mode="warm", cache_generation="f" * 64)
+    warm["source_snapshot"] = cold["source_snapshot"]
+    assert V["timing_screen_profile"](warm)
+    assert warm["args"] == [*stock["args"], V["CE_STATS_FLAG"]]
+    target = "gfx942:sramecc+:xnack-"
+    assert runtime.compiler_cache_descriptor(cold, target) == runtime.compiler_cache_descriptor(warm, target)
+    assert runtime.compiler_cache_descriptor(cold, target) != runtime.compiler_cache_descriptor(stock, target)
+    for drift in (dict(warm, args=stock["args"]), dict(warm, args=warm["args"] + [V["CE_STATS_FLAG"]]),
+                  dict(warm, source_snapshot=stock["source_snapshot"]),
+                  dict(warm, cache=dict(warm["cache"], generation=V["FC2_PRIMUS_GENERATION"]))):
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](drift)
+
+
 @pytest.mark.parametrize("name", V["FC2_PRIMUS_REPLAY_OFF"])
 def test_replay_off_keeps_ep24_control_except_one_flag(name):
     control = resolve_forced_arm(V["FC2_PRIMUS_EP24"])
