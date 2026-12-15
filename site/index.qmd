@@ -26,7 +26,7 @@ tokens/s/GPU on MI300A · updates 11–26 · job `806167`
 ::: {.metric}
 **2,186.34**
 
-tokens/s/GPU on GH200 · update 3 · Andrés’s job `5530059`
+tokens/s/GPU on GH200 · update 3 · Andres’s job `5530059`
 :::
 
 ::: {.metric}
@@ -36,7 +36,7 @@ of the reported GH200 rate
 :::
 :::
 
-Andrés’s training log confirms the GH200 rate.
+Andres’s training log confirms the GH200 rate.
 This is a historical reference, not a matched hardware comparison.
 The layout, update window, FP8 format, and profiling setup differed.
 :::
@@ -327,7 +327,7 @@ In a separate trial, `777345`, `NCCL_RUNTIME_CONNECT=1` did not enable lazy conn
 <details class="case-notes">
 <summary>Per-stream GEMM workspaces did not prevent the ROCm stalls</summary>
 
-Andrés’s [GH200 change][gh200-pr] gave each Transformer Engine stream its own workspace for non-grouped GEMMs.
+Andres’s [GH200 change][gh200-pr] gave each Transformer Engine stream its own workspace for non-grouped GEMMs.
 This addressed a hang when the compute and MoE communication streams shared one cuBLAS workspace.
 The ROCm code uses the same `get_cublas_workspace` name for hipBLASLt.
 Image 910 and the refreshed Primus 26.8 image still cached the non-grouped workspace per device.
@@ -366,30 +366,30 @@ Job `789668` · updates 3–4 · forced routing
 The Daint runs used the same batch and pipeline layout as the AMD profile reference.
 The reproduction pinned image `d04ec8ab6bd1…`.
 Hopper used E4M3FN and platform-specific memory settings.
-The retained log for Andrés’s GH200 job `5530059` confirms **2,186.34 tokens/s/GPU** on update 3 (**119.901 s**).
+The retained log for Andres’s GH200 job `5530059` confirms **2,186.34 tokens/s/GPU** on update 3 (**119.901 s**).
 The separate GH200 job `5532525` completed four updates and logged **2,175.08 tokens/s/GPU** on update 3 (**120.521 s**).
 In the reproduction, Nsight Systems covered all of update 4.
 These jobs did not measure an updates 11–26 window.
 
-[GH200 runs in PR #5][gh200-pr] · [Andrés’s comparison in PR #6][fc2] · [GH200 platform settings][gh200-ledger]
+[GH200 runs in PR #5][gh200-pr] · [Andres’s comparison in PR #6][fc2] · [GH200 platform settings][gh200-ledger]
 :::
 
 ::: {.milestone .megatron}
 [Megatron]{.lane-name}
 
-#### Andrés’s FC2 padding avoided the slow kernel
+#### Andres’s FC2 padding avoided the slow kernel
 
 Transformer Engine selected a slow `te_kittens` kernel for FC2 input gradients at width 1,920.
 We zero-padded the internal width to **2,048**.
 Outputs, input gradients, and main gradients matched bitwise in the component check.
 At 4,096 tokens per expert, input-gradient time fell from **3.30 to 1.05 ms**.
-Andrés’s job `777846` logged **150.061 s** and **150.411 s** on updates 3–4, or **1,744.88 tokens/s/GPU** across the two updates.
+Andres’s job `777846` logged **150.061 s** and **150.411 s** on updates 3–4, or **1,744.88 tokens/s/GPU** across the two updates.
 PR #6 reports about 152 s per update before padding.
 Job `789668` reproduced this on the original 16 hosts at **150.39 s** and **149.69 s**, or **1,747.16 tokens/s/GPU** across those two updates.
 Both jobs used forced routing and stopped after update 4.
 Separate profiles still showed waits between stages.
 
-[Andrés’s PR #6][fc2] · [Four-update reproduction][padded-repro]
+[Andres’s PR #6][fc2] · [Four-update reproduction][padded-repro]
 :::
 
 ::: {.milestone .launcher}
@@ -670,7 +670,7 @@ The 24-SM setting applied to expert communication, not the pipeline or the model
 ## Throughput at updates 11–26 {#throughput}
 
 The table covers jobs that reached update 26.
-Andrés’s four-update run and its reproduction measured **1,744.88** and **1,747.16 tokens/s/GPU** on updates 3–4, not on updates 11–26.
+Andres’s four-update run and its reproduction measured **1,744.88** and **1,747.16 tokens/s/GPU** on updates 3–4, not on updates 11–26.
 All five jobs in the table used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
 Job `805957` was the reference for two matched comparisons: layout versus `806022` and SM count versus `806167`.
 Jobs `789768` and `801165` were standalone runs.
@@ -696,28 +696,28 @@ The update-2 point uses the cumulative time through update 2.
 
 [Historical plot data](data/789768-throughput.csv) · [Measurement policy][method]
 
-### Andrés’s logged results and the fastest MI300A run {#gh200-reference}
+### Andres’s logged results and the fastest MI300A run {#gh200-reference}
 
-The training logs confirm the rates behind [Andrés’s PR #5][gh200-pr] and [PR #6][fc2].
+The training logs confirm the rates behind [Andres’s PR #5][gh200-pr] and [PR #6][fc2].
 
 ::: {.throughput-windows}
 | Run (64 accelerators) | Logged window | s/update | Tokens/s/GPU |
 |---|---|---:|---:|
-| Andrés’s GH200 reference `5530059` | Update 3 | 119.901 | 2,186.34 |
-| Andrés’s GH200 reproduction `5532525` | Update 3 | 120.521 | 2,175.08 |
-| Andrés’s padded MI300A `777846` | Updates 3–4 | 150.236 | 1,744.88 |
+| Andres’s GH200 reference `5530059` | Update 3 | 119.901 | 2,186.34 |
+| Andres’s GH200 reproduction `5532525` | Update 3 | 120.521 | 2,175.08 |
+| Andres’s padded MI300A `777846` | Updates 3–4 | 150.236 | 1,744.88 |
 | Fastest verified MI300A `806167` | Updates 11–26 | 136.966 | 1,913.94 |
 
 : Mean seconds per update and aggregate throughput over each listed window.
 :::
 
-The fastest MI300A run logged **9.69% higher throughput** than Andrés’s earlier MI300A run and reached **87.54% of his GH200 reference**.
+The fastest MI300A run logged **9.69% higher throughput** than Andres’s earlier MI300A run and reached **87.54% of his GH200 reference**.
 It used a warm cache, the `10/10/12/10` layout, the refreshed image, and 24 EP SMs.
 The historical layouts were `10/10/11/11`.
 The windows and startup conditions differ; the GH200 run also used a different FP8 format and profiling setup.
 These ratios describe measured runs, not a matched speedup or a hardware-only comparison.
 
-For attribution, Andrés compared the separate MI300A trace `777860` with the GH200 trace `5530059`.
+For attribution, Andres compared the separate MI300A trace `777860` with the GH200 trace `5530059`.
 In that comparison, PP3 spent **82 vs. 34 ms** per call on FP8 expert matrix multiplications and **169 vs. 84 ms** waiting for expert-parallel peers, on MI300A and GH200 respectively.
 The ideal schedule bubble was **1.2%** on both.
 Those profile figures do not measure the later `806167` timing run.

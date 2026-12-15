@@ -146,7 +146,7 @@ They do not prove that every attention call used AITER or that all shipped kerne
 **Use**
 
 : [Daint reproduction job `5532525`][gh200-repro] pinned this published SquashFS.
-  The retained settings for Andrés’s headline job `5530059` record the matching published container reference.
+  The retained settings for Andres’s headline job `5530059` record the matching published container reference.
   Job `5530059` supplies the headline rate; `5532525` is a separate run.
 :::
 ::::
