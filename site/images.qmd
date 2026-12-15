@@ -1,0 +1,160 @@
+---
+title: "Image library inventory"
+subtitle: "The communication and compute stacks behind Mid-4B and Chonk"
+page-layout: full
+---
+
+[Back to the retrospective](index.qmd)
+
+The SHA-256 values identify the inspected SquashFS images.
+The versions come from the images’ package metadata, native library records, and `/opt/alps` build records.
+An installed library is not evidence that Chonk used it.
+The run and component records below identify the paths that were exercised.
+
+## Communication libraries
+
+::: {.inventory-table tabindex="0" role="region" aria-label="Communication library versions"}
+| Image | GPU collectives | AWS OFI plugin · libfabric/CXI | Open MPI · UCX · UCC | Expert exchange |
+|---|---|---|---|---|
+| `0662f3a37ef3…` · early ROCm base | RCCL `2.30.4`, bundled with ROCm 10.0 | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | Not part of the base tests |
+| `cb5a384016a9…` · rebuilt Primus 26.8 | RCCL `2.30.4` | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | Early BF16 Chonk used ordinary all-to-all |
+| `910bfcf936d3…` · image 910 | RCCL `2.30.4` | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | UCCL `52d4184c89de` · DeepEP API |
+| `c6430be1510f…` · refreshed Primus 26.8 | RCCL `2.30.4`, different binary | `1.23.0` · `2.7.0` | `5.0.11` · `1.23.0` · `1.9.0` | UCCL `fdfd78fc3fc9` · DeepEP API |
+| `5cfc0fcc26f3…` · early GH200 screens | NCCL `2.30.7` | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | UCCL `18b588a048a3` · DeepEP API |
+| `d04ec8ab6bd1…` · GH200 batched-P2P reproduction | NCCL `2.30.7` | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | UCCL `fdfd78fc3fc9` · DeepEP API |
+
+: Image stack. The OFI plugin is `aws-ofi-rccl` on AMD and `aws-ofi-nccl` on NVIDIA.
+:::
+
+- **Pipeline transfers and gradient reduction:** PyTorch distributed uses RCCL on AMD and NCCL on NVIDIA.
+  The Alps images supply the AWS OFI plugin and the CXI-enabled libfabric build for Slingshot traffic.
+  The job does not inject a second host copy of the plugin or libfabric.
+- **Expert dispatch and combine:** The native FP8 recipes use Megatron’s DeepEP interface with UCCL EP and select CXI explicitly.
+  This is separate from the AWS OFI path used by RCCL or NCCL.
+  These images report UCCL package `0.1.1` and DeepEP wrapper `0.1.0`; the source revision distinguishes the builds.
+- **MPI, UCX, UCC, and process support:** The images also ship these libraries, PMIx, and hwloc.
+  The early GPU-aware MPI smoke tests exercised MPI.
+  This does not make MPI the backend for Chonk’s pipeline or expert transfers.
+- **Other communication paths:** The GH200 images include NVSHMEM `3.6.5`.
+  That is not evidence that NVSHMEM carried the measured UCCL exchange.
+  Gloo was used for CPU metadata in a separate AMD checkpoint trial, not as the training collective backend.
+
+All six images record libcxi from the `release/shs-13.1.0` line.
+The installed file is `libcxi.so.1.5.0` in the Chonk app images.
+The libfabric pins are `5de2d6a2df83` for `2.6.0` and `9011331bb34b` for `2.7.0`.
+The OFI plugin pins are `a2a6d08ea982` for `1.20.0` and `ad3a3c25f3e8` for `1.23.0`.
+
+## Compute libraries
+
+::: {.inventory-table tabindex="0" role="region" aria-label="Compute library versions"}
+| Component | Primus 26.8 app images (`cb5a…`, `910b…`, `c643…`) | GH200 app images (`5cfc…`, `d04e…`) |
+|---|---|---|
+| GPU runtime | ROCm SDK `10.1.0` · HIP `7.16.26385` | CUDA `13.3` · NGC PyTorch `26.06` base |
+| PyTorch | `2.14.0+rocm10.1.0` | `2.13.0a0+8145d630e8.nv26.6.54250401` |
+| Transformer Engine (TE) | `2.17.1+130099ce4` | `2.17.0+2e559f0` |
+| Triton | `3.8.0+git669b31ac.rocm10.1.0` | `3.7.0+gitb7fa781f.nv26.6` |
+| Attention and convolution packages | AITER `0.1.22.post1` · FlashAttention `2.8.4` · causal-conv1d `1.5.0.post8`; TE/Composable Kernel is also present | FlashAttention `2.7.4.post1+git5231d95fe1.54157505` · FlashAttention 3 `3.0.0` · causal-conv1d `1.7.0` |
+| Linear attention | Flash Linear Attention (FLA) `0.5.2` | Flash Linear Attention `0.5.2`, packaged revision `1820dba7e15f` |
+| Matrix multiply libraries | hipBLASLt `libhipblaslt.so.1.4` · rocBLAS · Primus-Turbo `0.5.1.dev7` | cuBLAS/cuBLASLt · DeepGEMM `2.6.1+559d79f` · nv-grouped-gemm `1.1.4.post8` (`0df11163e7e2`) |
+| Emerging Optimizers | `0.3.1` in `cb5a…` and `910b…`; `0.4.0` (`925e1bfe32b3`) in `c643…` | `0.2.0` (`cc1385eec196`) |
+
+: Installed compute packages. The early `0662…` base instead had ROCm `10.0.0`, Torch `2.13.0+rocm10.0.0`, and Triton `3.8.0+git4cff872c.rocm10.0.0`.
+:::
+
+The AMD native-FP8 expert runs used TE’s grouped matrix multiplications with E4M3FNUZ.
+The GH200 FP8 reproduction used E4M3FN.
+The Chonk recipes that pin the FLA override load `fla/ops/kda/chunk_bwd.py` from revision `6c70d55a71e7`, not the copy in the image.
+The override changes one module, not the installed package version.
+Private CK prewarming and AITER attention component checks are separate results.
+They do not prove that every attention call used AITER or that all shipped kernels were used.
+
+## Images and the evidence they support
+
+:::: {.image-inventory}
+::: {.image-record}
+### Early ROCm transport base
+
+**Digest**
+
+: `0662f3a37ef358cf09084c41af2780d4c3216ecf8b4c1df4f9d069747427c3f2`
+
+**Use**
+
+: Early [RCCL and GPU-aware MPI smoke tests][early-base], not the later Chonk image.
+:::
+
+::: {.image-record}
+### Rebuilt Primus 26.8
+
+**Digest**
+
+: `cb5a384016a99328a970d823ecf264a45e43b23b41e8e0c73e2baf14c33e77c0`
+
+**Use**
+
+: [Mid-4B comparison and early BF16 Chonk][early-app], plus dense restart and transport tests.
+  This is our rebuilt app, not proof of the exact image that Imanol’s historical job loaded.
+:::
+
+::: {.image-record}
+### Image 910
+
+**Digest**
+
+: `910bfcf936d3f7a1dfd17dc560481cfeff6c5d9a7f5619c14f43b17348a28490`
+
+**Use**
+
+: [Native FNUZ component checks and full-depth training][amd-native].
+  The image included a partial AITER JIT seed; it did not cover every runtime specialization.
+:::
+
+::: {.image-record}
+### Refreshed Primus 26.8
+
+**Digest**
+
+: `c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868`
+
+**Use**
+
+: [RCCL component checks][amd-rccl], [image parity comparison][amd-pair], and the [matched layout and EP runs][amd-sms].
+  Training finished, but the image-to-image numerical check failed.
+:::
+
+::: {.image-record}
+### Early GH200 app
+
+**Digest**
+
+: `5cfc0fcc26f32843ba100ac634d6c10e8a4327d5b462123e89093a73876ff675`
+
+**Use**
+
+: [Early Daint Chonk screens][gh200-early].
+  Do not substitute this image for the later reproduction.
+:::
+
+::: {.image-record}
+### GH200 batched-P2P reproduction
+
+**Digest**
+
+: `d04ec8ab6bd17f0af468ffe76f33ae690cbebda726bcf883192d6e47a8d28bc5`
+
+**Use**
+
+: [Daint reproduction job `5532525`][gh200-repro] pinned this published SquashFS.
+  The retained settings for Andrés’s headline job `5530059` record the matching published container reference.
+  Job `5530059` supplies the headline rate; `5532525` is a separate run.
+:::
+::::
+
+[early-base]: https://github.com/boeschf/apertus-amd/blob/main/experiments/distributed-collectives-i0662f3a37ef3/experiment.toml
+[early-app]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#rebuilt-primus-268-apertus-image
+[amd-native]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#swiss-ai-chonk-alignment-and-native-fnuz-qualification
+[amd-rccl]: https://github.com/boeschf/apertus-amd/blob/main/experiments/apertus2-primus268-rccl-p2p-ic6430be1510f/experiment.toml
+[amd-pair]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-vpp2-fc2pad-image-parity-m07e5bd2a4001/experiment.toml
+[amd-sms]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-vpp2-uccl-ep24-warm26-primus268/experiment.toml
+[gh200-early]: https://github.com/boeschf/apertus-amd/pull/5
+[gh200-repro]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#gh200-chonk-batched-p2p-reproduction

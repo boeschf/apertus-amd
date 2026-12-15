@@ -23,7 +23,7 @@ main a:not(.anchorjs-link) {
   text-underline-offset: 0.16em;
 }
 
-main :is(a, summary):focus-visible {
+main :is(a, summary, .inventory-table):focus-visible {
   outline: 2px solid var(--story-accent);
   outline-offset: 3px;
 }
@@ -128,6 +128,91 @@ main :is(h2, h3, section)[id] {
 .phase-links a {
   font-size: 0.9rem;
   background: white;
+}
+
+.architecture-grid,
+.image-inventory {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 1rem;
+  margin-block: 1rem 1.5rem;
+}
+
+.architecture-panel,
+.image-record {
+  min-width: 0;
+  padding: 1rem;
+  border: 1px solid var(--story-border);
+  border-radius: 0.65rem;
+  background: var(--story-surface);
+}
+
+.architecture-panel :is(h3, ol),
+.image-record h3 {
+  margin-top: 0;
+}
+
+.architecture-panel p:last-child,
+.architecture-panel ol:last-child,
+.image-record dl:last-child {
+  margin-bottom: 0;
+}
+
+.architecture-revised {
+  background: #edf7f3;
+  border-inline-start: 4px solid var(--story-accent);
+}
+
+.architecture-panel ol,
+.expert-flow ol {
+  list-style: none;
+  padding-inline-start: 0;
+}
+
+.architecture-panel ol li,
+.expert-flow ol li {
+  position: relative;
+  padding: 0.65rem 0.8rem;
+  margin-bottom: 1.35rem;
+  border-radius: 0.4rem;
+  border: 1px solid var(--story-border);
+  background: white;
+}
+
+.architecture-panel ol li:last-child,
+.expert-flow ol li:last-child {
+  margin-bottom: 0;
+}
+
+.architecture-panel ol li:not(:last-child)::after,
+.expert-flow ol li:not(:last-child)::after {
+  position: absolute;
+  left: 1rem;
+  bottom: -1.35rem;
+  color: var(--story-accent);
+  content: "↓" / "";
+}
+
+.expert-flow ol {
+  max-width: 46rem;
+}
+
+.image-record dt {
+  margin-top: 0.65rem;
+  color: var(--story-accent);
+}
+
+.image-record dd {
+  margin: 0.15rem 0 0;
+}
+
+.inventory-table {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+.inventory-table table {
+  min-width: 42rem;
 }
 
 .timeline {

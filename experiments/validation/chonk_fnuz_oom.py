@@ -1,8 +1,10 @@
 """Stream full-layout schedule and device memory evidence before a possible kill."""
 
+from bisect import bisect_right
 from collections import Counter
 from contextlib import ExitStack, contextmanager, nullcontext
-from functools import wraps
+from contextvars import ContextVar
+from functools import partial, wraps
 from hashlib import sha256 as sha256_bytes
 from heapq import heappush, heapreplace
 import importlib
@@ -4488,6 +4490,8 @@ def fc2_quiet_performance_profile(frozen):
     procedure = dict(kind="probe" if cold and not seed else "cache_probe",
                      timeout=timing_child_timeout(name), gpu_identity_timeout=600,
                      validation="../validation/chonk_fnuz_oom.py", auxiliary_source=KDA_RELEASE)
+    if name == FC2_PRIMUS_STAGE_EP:
+        procedure["operator_ranges"] = True
     snapshots = ((FC2_SIGNED_SNAPSHOT,) if image_parity or primus else (FC2_STREAM_WAIT_SNAPSHOT,) if stream_wait else
                   (FC2_PAD_SNAPSHOT, (*FC2_PAD_SNAPSHOT[:2], FC2_PAD_REPRO_MANIFEST)))
     commit = FC2_SIGNED_SOURCE if image_parity or primus else FC2_STREAM_WAIT_SOURCE if stream_wait else FC2_PAD_SOURCE
@@ -5368,7 +5372,7 @@ def exec_rocprof(output, rank):
 class RocprofWindows:
     """Capture consecutive steady calls (eight by default) and the optimizer on each measured update."""
 
-    calls, per_call = PROFILE_CALLS, False
+    calls, per_call, operators = PROFILE_CALLS, False, None
 
     def __init__(self, output, rank, calls=PROFILE_CALLS, per_call=False):
         import ctypes
@@ -5420,6 +5424,7 @@ class RocprofWindows:
             raise ValueError(f"unexpected profiled pipeline rank: {self.rank}")
         name = "combined_1f1b_schedule_for_interleaved_pipelining"
         combined = getattr(schedules, name)
+        bind = signature(combined).bind if self.operators is not None else None
         owner = LayerWiseDistributedOptimizer
         # MD decoupling with --check-grad-norm takes this path in train_step.
         step = owner.step_after_grad_norm
@@ -5437,7 +5442,9 @@ class RocprofWindows:
             if ranged and self.push(f"apertus-update-{update}-call-{calls}".encode()) < 0:
                 raise RuntimeError(f"ROCTx range push failed: call {calls}")
             try:
-                result = combined(*args, **kwargs)
+                with (self.operators.call(update, calls, bind(*args, **kwargs).arguments)
+                      if ranged and bind is not None else nullcontext()):
+                    result = combined(*args, **kwargs)
             finally:
                 if ranged and self.pop() < 0:
                     raise RuntimeError(f"ROCTx range pop failed: call {calls}")
@@ -5466,6 +5473,205 @@ class RocprofWindows:
             owner.step_after_grad_norm = step
 
 
+def replay_source_label(function):
+    """Name confirmed replay sites; keep an explicit bucket for unknown callables."""
+    if isinstance(function, partial):
+        function = function.func
+    name = getattr(function, "__qualname__", "")
+    module = getattr(function, "__module__", "")
+    if name.endswith("._project_and_add_shared"):
+        return "replay.post-combine"
+    if name.endswith(("._in_proj_to_attn_inputs", "._post_proj_to_attn_inputs")):
+        return "replay.kda-qkv"
+    if module == "megatron.core.transformer.attention" and name.startswith("Attention.forward."):
+        return "replay.attention-qkv"
+    if re.search(r"norm$", type(function).__name__, re.IGNORECASE):
+        return "replay.layernorm"
+    return "replay.activation-other"
+
+
+class StageOperatorRanges:
+    """Add rank-local host scopes to the existing trace, with no GPU synchronization."""
+
+    LIMIT = 8192  # per rank/update; fail rather than drop events silently
+    EP = ("ep.dispatch-fwd", "ep.combine-fwd", "ep.dispatch-bwd-cached", "ep.combine-bwd")
+    MOE_LAYERS = ((1, 6), (4, 6), (5, 7), (5, 5))  # indexed by physical stage, then virtual chunk
+    HEAD = frozenset(("lm-head.forward", "lm-head.backward", "lm-head.forward.loss",
+                      "lm-head.backward.loss", "lm-head.backward.loss-grad"))
+
+    def __init__(self, push, pop):
+        self.push, self.pop = push, pop
+        self.active = None
+        self.calls, self.counts = {}, {}
+        self.parent = ContextVar("stage_operator_parent", default=None)
+        self.lock = Lock()
+
+    @staticmethod
+    def steady_identity(stage, index):
+        """Expected identity for signed PP4/VPP2, groups of four and EP overlap."""
+        f = index - 1
+        b = f - (2 * (3 - stage) + 4 + 1)
+        return {"f": [f, f // 4 % 2], "b": [b, 1 - b // 4 % 2]}
+
+    @contextmanager
+    def call(self, update, index, arguments):
+        """Record the schedule's local forward and backward chunk identities."""
+        if self.active is not None:
+            raise ValueError("overlapping host calls on one profiled rank")
+        key = (update, index)
+        if key in self.calls:
+            raise ValueError("duplicate profiled host call")
+        self.calls[key] = {}
+        for mode, forward in (("f", True), ("b", False)):
+            virtual = arguments.get(f"{mode}_virtual_microbatch_id")
+            if virtual is None or not 0 <= virtual < 2 * MICRO:
+                raise ValueError("expected a forward and backward virtual microbatch in steady capture")
+            chunk = arguments["get_model_chunk_id"](virtual, forward=forward)
+            if chunk not in (0, 1):
+                raise ValueError("unexpected virtual pipeline chunk")
+            self.calls[key][mode] = [virtual, chunk]
+        self.active = key
+        try:
+            yield
+        finally:
+            self.active = None
+
+    def wrap(self, function, label, *, parent=False):
+        """Preserve the original return, exception, arguments, stream and tensor lifetime."""
+        @wraps(function)
+        def marked(*args, **kwargs):
+            active = self.active
+            if active is None:
+                return function(*args, **kwargs)
+            name = label(self, args) if callable(label) else label
+            if name is None:
+                return function(*args, **kwargs)
+            token = self.parent.set(name) if parent else None
+            try:
+                update, index = active
+                marker = f"apertus-ops-u{update}-c{index}.{name}"
+                with self.lock:
+                    n, counts = self.counts.setdefault(update, (0, Counter()))
+                    if n >= self.LIMIT:
+                        raise ValueError("operator trace exceeded the bounded range count")
+                    self.counts[update] = (n + 1, counts)
+                    counts[marker] += 1
+                if self.push(marker.encode()) < 0:
+                    raise RuntimeError(f"ROCTx operator range push failed: {marker}")
+                try:
+                    return function(*args, **kwargs)
+                finally:
+                    if self.pop() < 0:
+                        raise RuntimeError(f"ROCTx operator range pop failed: {marker}")
+            finally:
+                if token is not None:
+                    self.parent.reset(token)
+        return marked
+
+    @staticmethod
+    def child(marker, *, parents):
+        """Attribute a nested API call only inside a known outer operation."""
+        def label(state, _args):
+            owner = state.parent.get()
+            return f"{owner}.{marker}" if owner in parents else None
+        return label
+
+    def patch(self, stack, owner, attribute, label, **options):
+        """Restore the exact class descriptor, including autograd staticmethods."""
+        descriptor = vars(owner)[attribute]
+        static = isinstance(descriptor, staticmethod)
+        original = descriptor.__func__ if static else descriptor
+        wrapped = self.wrap(original, label, **options)
+        setattr(owner, attribute, staticmethod(wrapped) if static else wrapped)
+        stack.callback(setattr, owner, attribute, descriptor)
+
+    def kda_checkpoint(self, checkpoint, core):
+        """Separate the first invocation from non-reentrant replay, including on a worker thread."""
+        @wraps(checkpoint)
+        def observed(function, *args, **kwargs):
+            if getattr(function, "__func__", None) is not core:
+                return checkpoint(function, *args, **kwargs)
+            initial = self.wrap(function, "kda.core")
+            replay = self.wrap(function, "replay.kda-core")
+            first = True
+
+            @wraps(function)
+            def invoke(*inputs, **options):
+                nonlocal first
+                if first:
+                    first = False
+                    return initial(*inputs, **options)
+                return replay(*inputs, **options)
+
+            return checkpoint(invoke, *args, **kwargs)
+        return observed
+
+    def install(self, stack):
+        """Install dormant hooks before Megatron registers any recompute callbacks."""
+        import torch
+        from fla.ops.kda.chunk import ChunkKDAFunction
+        from megatron.core.fusions.fused_cross_entropy import _VocabParallelCrossEntropy
+        from megatron.core.models.common.language_module.language_module import LanguageModule
+        from megatron.core.models.gpt.chunked_lm_head import _ChunkedLMHead
+        from megatron.core.ssm.kimi_delta_attention import KimiDeltaAttention
+        from megatron.core.tensor_parallel.random import CheckpointFunction, CheckpointWithoutOutput
+        from megatron.core.transformer.attention import Attention
+        from megatron.core.transformer.mlp import MLP
+        from megatron.core.transformer.moe import fused_a2a, token_dispatcher
+        from megatron.core.transformer.moe.fused_a2a import Buffer, EventOverlap, FusedCombine
+        from megatron.core.transformer.moe.resident_fp8 import ResidentFP8Experts, _NativeBackend
+        from megatron.core.transformer.moe.shared_experts import SharedExpertMLP
+
+        patch = partial(self.patch, stack)
+        # FP8 dispatch uses a module alias in token_dispatcher; reverse dispatch
+        # is imported by the schedule builder and bound in its manual backward.
+        sites = ((token_dispatcher, "fused_fp8_dispatch_fwd"), (FusedCombine, "forward"),
+                 (FusedCombine, "backward"), (fused_a2a, "fused_fp8_dispatch_bwd"))
+        for (owner, method), name in zip(sites, self.EP, strict=True):
+            patch(owner, method, name, parent=True)
+        patch(Buffer, "get_dispatch_layout", self.child("layout", parents=self.EP))
+        for method in ("dispatch", "combine"):
+            patch(Buffer, method, self.child("buffer", parents=self.EP))
+        patch(EventOverlap, "current_stream_wait", self.child("consumer-wait", parents=self.EP))
+
+        for name in ("forward", "backward"):
+            patch(_ChunkedLMHead, name, f"lm-head.{name}", parent=True)
+            patch(ResidentFP8Experts, f"_{name}", f"expert.{name}")
+        patch(LanguageModule, "compute_language_model_loss",
+              self.child("loss", parents=("lm-head.forward", "lm-head.backward")))
+        patch(_VocabParallelCrossEntropy, "backward", "lm-head.backward.loss-grad")
+        patch(ResidentFP8Experts, "_replay_fc1", "replay.fc1")
+        patch(ResidentFP8Experts, "drain", "expert.delayed-wgrad")
+        patch(_NativeBackend, "gemm", lambda _state, args: f"expert.gemm.{args[1]}")
+        patch(CheckpointWithoutOutput, "_recompute",
+              lambda _state, args: replay_source_label(args[0].run_function) if args[0].ctx is not None else None)
+        patch(CheckpointFunction, "backward",
+              lambda _state, args: ("shared-expert.checkpoint-backward"
+                                    if isinstance(args[0].run_function, SharedExpertMLP) else None),
+              parent=True)
+        patch(SharedExpertMLP, "forward",
+              lambda state, _args: ("replay.shared-expert"
+                                    if state.parent.get() == "shared-expert.checkpoint-backward" else "shared-expert.forward"))
+        patch(MLP, "forward", lambda _state, args: "dense-mlp.forward" if type(args[0]) is MLP else None)
+        patch(MLP, "backward_dw", lambda _state, args: "dense-mlp.delayed-wgrad" if type(args[0]) is MLP else None)
+        checkpoint = torch.utils.checkpoint.checkpoint
+        torch.utils.checkpoint.checkpoint = self.kda_checkpoint(checkpoint, KimiDeltaAttention._kda_core)
+        stack.callback(setattr, torch.utils.checkpoint, "checkpoint", checkpoint)
+        patch(ChunkKDAFunction, "backward", "kda.backward")
+        patch(Attention, "forward", "attention.forward")
+
+    def receipt(self, output, rank):
+        """Persist call identity and exact expected DB labels after the run."""
+        windows = []
+        for update in PROFILE_UPDATES:
+            count, labels = self.counts.get(update, (0, {}))
+            calls = {str(call): value for (u, call), value in self.calls.items() if u == update}
+            if not 0 < count <= self.LIMIT:
+                raise ValueError("missing operator range coverage")
+            windows.append(dict(update=update, calls=calls, labels=labels))
+        write_json(output / f"operator-ranges-rank-{rank}.json", dict(rank=rank, windows=windows))
+
+
 def call_timing_artifacts(output):
     """Require per-call timing from every rank for each profiled update and telemetry from every node."""
     summary = {"event_scope": "current-stream; not all-stream GPU completion"}
@@ -5488,7 +5694,108 @@ def call_timing_artifacts(output):
     return summary
 
 
-def profile_artifacts(output, ranks=PROFILE_RANKS, *, require_calls=False):
+def operator_receipt(output, db, rank, pid):
+    """Check bounded marker counts, call ownership, and dependency/launch evidence."""
+    receipt = json.loads((output / f"operator-ranges-rank-{rank}.json").read_text())
+    if receipt["rank"] != rank or [w["update"] for w in receipt["windows"]] != list(PROFILE_UPDATES):
+        raise ValueError(f"invalid operator receipt for rank {rank}")
+    markers = list(db.execute(
+        "SELECT name, tid, start, end FROM regions WHERE pid=? "
+        "AND (name LIKE 'apertus-ops-%' OR name LIKE 'apertus-update-%')", (pid,)))
+    actual = Counter(name for name, *_ in markers if name.startswith("apertus-ops-"))
+    calls = {name: (start, end) for name, _, start, end in markers if "-call-" in name}
+    if len(calls) != sum("-call-" in name for name, *_ in markers):
+        raise ValueError(f"duplicate schedule call marker on rank {rank}")
+    expected = Counter()
+    spans = {}
+    stage = rank // 16
+    call_indices = range(PROFILE_START_CALL, PROFILE_START_CALL + CALLS_PROFILE_CALLS)
+    for w in receipt["windows"]:
+        update, labels = w["update"], w["labels"]
+        if (set(w["calls"]) != set(map(str, call_indices))
+                or any(type(n) is not int or n <= 0 for n in labels.values())
+                or not 0 < sum(labels.values()) <= StageOperatorRanges.LIMIT):
+            raise ValueError(f"invalid operator count or call inventory for rank {rank}, update {update}")
+        for c in call_indices:
+            identity = w["calls"][str(c)]
+            if identity != StageOperatorRanges.steady_identity(stage, c):
+                raise ValueError(f"unexpected virtual microbatch for rank {rank}, call {c}")
+            f, b = identity["f"], identity["b"]
+            prefix = f"apertus-ops-u{update}-c{c}."
+            f_moe, b_moe = (StageOperatorRanges.MOE_LAYERS[stage][chunk] for _, chunk in (f, b))
+            needed = {"ep.dispatch-fwd.layout": f_moe, "expert.forward": f_moe, "expert.backward": b_moe,
+                      "replay.post-combine": b_moe}
+            for leg, count in zip(StageOperatorRanges.EP, (f_moe, f_moe, b_moe, b_moe), strict=True):
+                needed.update({leg: count, f"{leg}.buffer": count, f"{leg}.consumer-wait": count})
+            for label in StageOperatorRanges.HEAD:
+                head = stage == 3 and (f if label.startswith("lm-head.forward") else b)[1] == 1
+                per_microbatch = SEQ * MBS // 512 if label.rsplit(".", 1)[-1] in ("loss", "loss-grad") else 1
+                needed[label] = per_microbatch if head else 0
+            if any(labels.get(prefix + label, 0) != count for label, count in needed.items()):
+                raise ValueError(f"incomplete EP, expert, replay, or LM-head scopes for rank {rank}, update {update}, call {c}")
+            spans[prefix] = calls[f"apertus-update-{update}-call-{c}"]
+        expected.update(labels)
+        suffixes = {key.partition(".")[2] for key in labels}
+        if not {"replay.fc1", "replay.layernorm", "replay.shared-expert", "replay.kda-core",
+                "kda.core", "kda.backward", "attention.forward", "expert.delayed-wgrad"} <= suffixes:
+            raise ValueError(f"missing compute or replay ranges for rank {rank}, update {update}")
+    if actual != expected:
+        raise ValueError(f"operator receipt differs from ROCpd markers on rank {rank}")
+    by_thread = {}
+    for name, tid, start, end in markers:
+        if name in expected:
+            prefix = name.split(".", 1)[0] + "."
+            lo, hi = spans[prefix]
+            if not lo <= start < end <= hi:
+                raise ValueError(f"operator marker outside its owning call: rank {rank}, {name}")
+            by_thread.setdefault(tid, []).append((start, end, name.split(".", 1)[1]))
+
+    # This ROCpd schema uses API stack IDs for GPU dispatch ancestry; API
+    # corr_id can be zero. Never join all rows on a zero correlation ID.
+    evidence = set()
+    launches = {}
+    for tid, regions in by_thread.items():
+        interesting = [(a, b, name) for a, b, name in regions
+                       if name.endswith((".buffer", ".consumer-wait"))
+                       or name in ("lm-head.forward", "lm-head.backward", "replay.fc1",
+                                   "replay.post-combine", "replay.kda-core")]
+        by_name = {}
+        for start, end, name in sorted(interesting):
+            by_name.setdefault(name, []).append((start, end))
+        if not by_name:
+            continue
+        lo, hi = min(a for a, *_ in interesting), max(b for _, b, _ in interesting)
+        for name, start, end, stack in db.execute(
+            "SELECT name, start, end, stack_id FROM regions WHERE pid=? AND tid=? AND start>=? AND end<=? "
+            "AND category LIKE 'HIP_RUNTIME_API%' AND (name LIKE 'hip%Launch%' OR name LIKE 'hipStreamWaitEvent%')",
+            (pid, tid, lo, hi),
+        ):
+            for op, spans_for_op in by_name.items():
+                i = bisect_right(spans_for_op, (start, hi)) - 1
+                if i < 0 or end > spans_for_op[i][1]:
+                    continue
+                if op.endswith(".consumer-wait") and name.startswith("hipStreamWaitEvent"):
+                    evidence.add(op)
+                elif "Launch" in name and stack and not op.endswith(".consumer-wait"):
+                    launches.setdefault(stack, set()).add(op)
+    first = min(a for a, _ in spans.values())
+    if launches:
+        for parent, in db.execute(
+            "SELECT E.parent_stack_id FROM rocpd_kernel_dispatch K JOIN rocpd_event E "
+            "ON E.guid=K.guid AND E.id=K.event_id WHERE K.start>=? AND E.parent_stack_id>0", (first,),
+        ):
+            evidence.update(launches.get(parent, ()))
+    must_link = {f"{leg}.{suffix}" for leg in StageOperatorRanges.EP for suffix in ("buffer", "consumer-wait")}
+    must_link.update(("replay.fc1", "replay.post-combine", "replay.kda-core"))
+    if stage == 3:
+        must_link.update(("lm-head.forward", "lm-head.backward"))
+    if not must_link <= evidence or not db.execute(
+        "SELECT 1 FROM hip_events WHERE pid=? AND name='HIP_EVENT_WAIT' AND source_queue_id>0 LIMIT 1", (pid,)
+    ).fetchone():
+        raise ValueError(f"missing HIP launch/event evidence on rank {rank}: {sorted(must_link - evidence)}")
+
+
+def profile_artifacts(output, ranks=PROFILE_RANKS, *, require_calls=False, require_operators=False):
     """Require labeled windows and nonempty GPU dispatch evidence for each sampled rank."""
     import sqlite3
 
@@ -5510,6 +5817,8 @@ def profile_artifacts(output, ranks=PROFILE_RANKS, *, require_calls=False):
             recorded = {row[0] for row in db.execute("SELECT DISTINCT name FROM regions WHERE name LIKE 'apertus-update-%'")}
             if not required <= recorded or not db.execute("SELECT 1 FROM rocpd_kernel_dispatch LIMIT 1").fetchone():
                 raise ValueError(f"empty or incomplete ROCpd trace for rank {rank}")
+            if require_operators:
+                operator_receipt(output, db, rank, pid)
         traces.append(str(path.relative_to(output)))
     return traces
 
@@ -5884,7 +6193,7 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
     stream_workspaces = frozen["experiment"] in STREAM_WORKSPACE_PROFILES
     stall_capture = frozen["experiment"] in STALL_CAPTURE_PROFILES
     trace_file = (output / f"update2-progress-rank-{rank}.jsonl").open("x") if diagnostic else nullcontext()
-    with trace_file as stream:
+    with trace_file as stream, ExitStack() as profile_hooks:
         def before_run():
             from megatron.core.rerun_state_machine import get_rerun_state_machine
             from megatron.training import get_args, training
@@ -5892,10 +6201,15 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
             importlib.import_module("fla.ops.kda.chunk")
             verify_kda_release_imports()
             calls_profile = frozen["experiment"] in CALLS_ROCPROF_PROFILES
-            trace = (RocprofWindows(output, rank, calls=CALLS_PROFILE_CALLS if calls_profile else PROFILE_CALLS,
-                                    per_call=calls_profile).observe
-                     if frozen["experiment"] in ROCPROF_PROFILES and rank in profile_ranks(frozen["experiment"])
-                     else None)
+            trace = None
+            if frozen["experiment"] in ROCPROF_PROFILES and rank in profile_ranks(frozen["experiment"]):
+                windows = RocprofWindows(output, rank, calls=CALLS_PROFILE_CALLS if calls_profile else PROFILE_CALLS,
+                                         per_call=calls_profile)
+                if frozen["procedure"].get("operator_ranges"):
+                    windows.operators = StageOperatorRanges(windows.push, windows.pop)
+                    windows.operators.install(profile_hooks)
+                    observer["operators"] = windows.operators
+                trace = windows.observe
             if stall_capture:
                 beat = Path(os.environ["XDG_CACHE_HOME"]).parent / "stall-beat"
                 observer["stall_capture"] = StallCapture(output, rank, beat, local_rank=int(os.environ["LOCAL_RANK"]),
@@ -5972,8 +6286,11 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
 
         try:
             train(output, source, entrypoint, argv, before_run=before_run)
+            profile_hooks.close()
             if observer["updates"]() != steps:
                 raise ValueError("incomplete timing screen updates")
+            if "operators" in observer:
+                observer["operators"].receipt(output, rank)
             verify_ck_training(seed, emit)
             evidence = verify_kda_release_imports()
             import torch
@@ -6248,7 +6565,8 @@ def check_timing_screen(run):
         if frozen["experiment"] in ROCPROF_PROFILES:
             result.update(scope="bounded ROCm traces; not throughput",
                           traces=profile_artifacts(output, profile_ranks(frozen["experiment"]),
-                                                   require_calls=frozen["experiment"] == FC2_PRIMUS_STAGE_EP))
+                                                   require_calls=frozen["experiment"] == FC2_PRIMUS_STAGE_EP,
+                                                   require_operators=frozen["procedure"].get("operator_ranges", False)))
         if frozen["experiment"] in CALL_TIMER_PROFILES:
             result["call_timing"] = call_timing_artifacts(output)
         if parity:

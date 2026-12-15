@@ -1,4 +1,4 @@
-# Diagnostic on the 10/10/12/10 layout and 24-SM configuration verified in 806167.
+# Operator-attribution follow-up to 807235 on the same 10/10/12/10 layout and 24 SMs.
 nodes = 16
 mem_bind = "local"
 entrypoint = "pretrain_gpt.py"
@@ -129,6 +129,7 @@ kind = "cache_probe"
 gpu_identity_timeout = 600
 timeout = 5400
 validation = "../validation/chonk_fnuz_oom.py"
+operator_ranges = true
 
 [procedure.auxiliary_source]
 commit = "6c70d55a71e7fb4fca7de990015f6a3046193762"

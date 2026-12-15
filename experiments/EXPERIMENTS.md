@@ -699,6 +699,7 @@ The fork is an unsigned reference and does not contain the GH200 workspace or st
 Its qualification observer infers padding from output alignment; an already-aligned FC2 width can be misclassified.
 The [padded run](chonk-vpp2-fc2pad-m804dfd1abd3c-i910bfcf936d3/experiment.toml) repeats `777822` on that commit; the new archive keys a new compiler cache, so the run starts cold.
 Job `777846` passed: 922, 542, 150 and 150 s (updates 1-2 compile with the cold cache), with losses matching `777822`, and published compiler-cache generation `8e09f47d5d9d0063d43223f9059fbb288d732f76259e3614b813f6707fae05e1`.
+Andrés’s retained rank-63 log gives **150.0612 s** and **150.4106 s** on updates 3 and 4, or **1,744.88 tokens/s/GPU** from the total tokens divided by the total time.
 Calls got 12-14 ms shorter on every stage (PP3 623 -> 611 ms), so the settled update gained 2 s instead of the 9 s estimated from isolated kernels; the expert GEMMs overlap other work in training.
 Every PP3 peer received the same number of expert tokens per call (max/mean 1.00), so expert load does not cause the peer waits.
 `--mem-bind local` gave the memory policy `prefer:0` in `numa_maps`, not a strict bind, so memory can still spill; NUMA node 0 of the PP0 nodes dropped to 0.8-2.8 GiB free, while PP1 and PP2 kept 11-28 GiB.
@@ -814,10 +815,44 @@ The [verified samples](../artifacts/primus268-qualification/runs/chonk-vpp2-uccl
 With both UCCL chunk tuples unchanged, 24 SMs gave **2.14% higher training throughput** and saved **2.929 s/update** versus the 20-SM reference `805957` (**1,873.87 tokens/s/GPU**, **139.894 s/update**).
 Every 24-SM update in the comparison window was faster than the fastest 20-SM update.
 This is the highest verified MI300A Chonk throughput in this ledger and selects 24 SMs for the diagnostic; one matched pair does not establish repeatability, numerical parity, or a production default.
+The 11–26 rate is **9.69% higher** than Andrés’s `777846` rate over updates 3–4 and **87.54%** of his logged GH200 `5530059` rate on update 3.
+These are comparisons of recorded rates, not matched speedups; the timing windows, settings, and (on GH200) profiling differ.
+
+#### Allocation energy
+
+Read-only `sacct` on Beverin and Daint returned the following `ConsumedEnergyRaw` data for 16-node, 64-accelerator allocations.
+Both clusters report `AcctGatherEnergyType=acct_gather_energy/pm_counters`, which reads the node energy counter.
+Use the allocation total once; the matching `.extern` value and other overlapping steps are not additional energy.
+Divide the measured joules by the completed updates times 16,777,216 tokens per update.
+
+| Platform | Job | Allocation UTC | Updates | `ConsumedEnergyRaw` (J) | J/token |
+|---|---|---|---:|---:|---:|
+| GH200 | `5530059` | 2026-12-04 09:53:05–10:16:38 | 4 | 27,988,626 | 0.4171 |
+| MI300A | `777846` | 2026-12-04 23:12:31–23:41:26 | 4 | 42,088,210 | 0.6272 |
+| MI300A | `805957` | 2026-12-14 13:23:23–14:34:38 | 26 | 150,492,450 | 0.3450 |
+| MI300A | `806167` | 2026-12-14 16:10:55–17:20:52 | 26 | 149,046,159 | 0.3417 |
+| MI300A | `801165` | 2026-12-11 13:00:14–15:47:34 | 60 | 352,346,858 | 0.3500 |
+
+Job `806167` used **0.96% less recorded allocation energy** than `805957` for equal completed tokens in this single matched pair.
+The four-update GH200 and MI300A allocations are historical records, not an efficiency ranking.
+Daint’s retained allocation record for `5530059` shows `OverSubscribe=NO` and all node CPUs and GPUs allocated.
+The GH200 run was profiled and the MI300A run was not; startup also differed.
+Daint reported **26,050,590 J (0.3882 J/token)** for the 16-node training step `5530059.1` (09:53:33–10:16:38 UTC).
+That step excludes the separate dataset build but includes training startup and profiling.
+Beverin reported **41,997,861 J (0.6258 J/token)** for `777846.0` (23:12:35–23:41:26 UTC), whose boundaries differ from the Daint step.
+Keep the step and allocation rows separate; neither gives a matched steady-state measurement.
+Daint returned blank energy for both the allocation and 16-node step of failed job `5532088` and completed reproduction `5532525`.
+Their `.batch` readings cover only one node and cannot fill those gaps.
+These numbers include startup and teardown; they are not estimates for update 3 or the 11–26 window.
+For a startup-excluded result, use repeated, matched, unprofiled runs on 16 exclusive nodes per platform.
+Record one timestamped cumulative node-energy series per node for the same meter boundary on both systems.
+Subtract the cumulative reading at the end of update 10 from the reading at the end of update 26 on each node, then sum those differences and divide by **268,435,456 tokens**.
+Verify clock alignment, coverage at both boundaries, and monotonic counters before computing the result.
+Report startup and full-allocation energy separately instead of subtracting estimated startup watts.
 
 #### Bounded stage and expert-parallel profile
 
-The [diagnostic](chonk-vpp2-stage-ep-rocprof-primus268/experiment.toml) uses the `10/10/12/10` layout and 24 SMs selected by the unprofiled comparison.
+This diagnostic used the `10/10/12/10` layout and 24 SMs selected by the unprofiled comparison.
 It retains the exact signed source and FLA archive, Primus 26.8 image, fixed-seed forced-balanced routing, default UCCL chunk tuples, and read-only warm generation from `806167`.
 The plan uses the same 16 pinned nodes and a **1 h 45 min** allocation with a **90 min** child budget.
 Updates 1–2 have no active trace capture.
@@ -825,12 +860,70 @@ On updates 3 and 4, ROCprof captures calls **33–48** and a separate optimizer 
 The PP3 sample covers its full EP16 group; the other stages have one sampled rank each.
 The validator requires all nested call ranges, nonempty kernel traces, the logged SM count, and the ordinary finite-update, CK, warm-cache, component, and rank receipts.
 It does not calculate a throughput window, enable extra call timers, write checkpoints, or publish caches.
-The [exact launch](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T082944Z-dfaa0ad5/review.json) is frozen and unsubmitted; it requires separate approval.
+The approved [exact launch](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T082944Z-dfaa0ad5/review.json) started as Slurm `807235` on 2026-12-15 at 08:39 UTC.
+It completed at 09:01:20 UTC with exit code `0:0`, all four finite and unskipped updates, 64 warm-cache and rank receipts, 16 CK prewarms, and 16 completed node cleanups.
+The [validator](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T082944Z-dfaa0ad5/output/checks.json) passed all 19 nonempty ROCpd databases, 76 outer window receipts, and 608 nested call ranges.
 
-Attribute EP dispatch/combine, compute overlap, the LM head, replay, KDA, and RMSNorm to the observed calls and rank-local GPU streams.
-Use kernel unions and queue dependencies where the trace identifies them; do not sum overlapping kernels or call time in UCCL “wire time.”
-Use the variation across PP3 peers to detect possible stragglers, but do not compare absolute timestamps across nodes without clock correlation.
-If the trace cannot distinguish late peer arrival from EP progress, or cannot attribute a kernel to an operator, retain that uncertainty and propose a separate bounded marker capture.
+The [first-pass reduction](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T082944Z-dfaa0ad5/stage-ep-first-pass.json) clips GPU dispatches to each rank's ROCTx steady window and counts overlapping intervals once per kernel family.
+The table reports medians across rank-update samples, not GPU-complete call times or a measured critical path.
+
+| Stage | Rank-update samples | Median host call (ms) | UCCL kernel union per 16 calls (s) | UCCL with no other recorded kernel per 16 calls (s) |
+|---|---:|---:|---:|---:|
+| PP0 | 2 | 355 | 1.81 | 0.69 |
+| PP1 | 2 | 424 | 2.17 | 1.36 |
+| PP2 | 2 | 534 | 2.85 | 1.95 |
+| PP3 | 32 | 589 | 3.90 | 2.30 |
+
+Across PP3 rank-update samples, UCCL occupied **3.19–4.62 s** per 16-call window; overlap with named GEMMs was a median **23%** of UCCL-active time.
+The PP3 `notify_dispatch` union ranged **0.42–1.26 s**, and `cached_notify` ranged **0.72–1.52 s**.
+Time in these kernels is neither wire time nor proof of late peers, and the reduction does not align absolute clocks across nodes.
+General TE RMSNorm took **1.14–1.69%** of the sampled rank-local windows across all stages.
+The capture did not isolate LM-head or replay sites from other work that used the same kernels.
+#### Bounded EP, LM-head, and replay attribution
+
+The [follow-up recipe](chonk-vpp2-stage-ep-rocprof-primus268/experiment.toml) keeps the same image, source, warm cache, hosts, workload, and capture windows as `807235`.
+Only the selected 19 ranks add operator markers, and only inside calls 33–48 of updates 3 and 4.
+The separate optimizer windows stay unchanged.
+No new GPU events, waits, or fences are added.
+The approved [exact launch](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T094136Z-d0109a40/review.json) started as Slurm `807312` on 2026-12-15 at 09:58:10 UTC.
+It completed at 10:22:09 UTC with exit code `0:0`, four finite unskipped updates, 64 warm-cache and rank receipts, and 16 node cleanups.
+The [validator](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T094136Z-d0109a40/output/checks.json) passed all 19 ROCpd databases, 76 outer windows, and **201,808 operator marks**.
+The receipts contain **3,024 marks each** for FC2 forward, input gradient, and delayed weight gradient, plus **256 each** for language-model-head forward and backward.
+These are operator invocation counts, not kernel launch counts or throughput.
+
+Use the four EP legs, the layout and Buffer scopes, and the existing HIP event records and waits to separate local producer readiness, submission, queue delay, and progress after launch.
+Match PP3 peers by update and the forward/backward virtual microbatch identities.
+Use rank-local elapsed times and event dependencies; do not infer inter-node arrival order without a validated common clock.
+If the traces cannot separate late peers from in-kernel progress, report that limit instead of treating kernel duration as wire time.
+
+Separate the head projection and backward GEMMs from the native cross-entropy forward, loss replay, and loss gradient.
+Report expert FC1 replay, post-combine replay, shared expert, layernorm, attention/KDA replay, and delayed expert wgrad separately.
+Keep the expert GEMMs, dense MLP, attention, KDA backward, and optimizer visible when ranking opportunities.
+Associate HIP launch and GPU dispatch via ROCpd stack links; do not use zero correlation IDs or the innermost kernel label as a substitute.
+Keep unmatched work visible, count overlapping GPU intervals once within each category, and do not report profile rates as throughput.
+
+The [operator reduction](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T094136Z-d0109a40/operator-reduction.json) gives these median GPU interval unions over the **32 PP3 rank-update samples**:
+
+| Activity | Median per 16-call window |
+|---|---:|
+| UCCL EP kernels | 3.712 s |
+| Language-model head, forward and backward together | 1.924 s |
+| Language-model head, backward including loss replay | 1.506 s |
+| All marked replay, excluding language-model-head replay | 0.710 s |
+| FC1 replay GEMM | 0.221 s |
+| Post-combine replay | 0.072 s |
+| FC2 forward GEMM | 0.104 s |
+| FC2 input-gradient GEMM | 0.112 s |
+| FC2 weight-gradient GEMM | 0.132 s |
+
+The language-model head backward includes **0.859 s** of named GEMMs, **0.238 s** of loss replay, and **0.109 s** of loss gradient work per window.
+The separate optimizer window had **0.602 s** median GPU activity on PP3.
+These unions overlap; they do not measure exposed update time.
+
+Forward `notify_dispatch` starts near the host launch return on PP3 (median **0.001 ms** across rank-update medians), while its kernel union is **0.864 s** per window.
+Cached dispatch has a **11.196 ms** median host-return-to-kernel-start gap on the same basis.
+This separates a rank-local queue gap from in-kernel activity but does not separate remote peer readiness, device protocol work, or wire time.
+Of the 2,560 forward-dispatch consumer waits, 2,482 could be paired to an earlier record on the specified source queue; other EP legs had lower pairing coverage.
 
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.
@@ -918,6 +1011,9 @@ The checker requires four completed updates, the per-stream workspace marker, st
 Nsight is active from the start of update 4 through its optimizer step, so use update 3 for the baseline timing.
 GH200 batched-P2P benchmark baseline `5532525` passed all checks: updates took 849.9, 477.6, 120.5 and 183.9 s (2175 tokens/s/GPU in update 3), and rank 3 peaked at 77.2 GiB reserved.
 On GH200 the last pipeline stage is the critical path: the LM head and loss cost about five decoder layers, so earlier stages wait in pipeline send/receive for 18–42% of an update.
+The retained rank logs for Andrés’s historical `5530059` and reproduction `5532525` give **2,186.34** and **2,175.08** tokens/s/GPU on update 3, respectively.
+The four exported Nsight databases for `5530059` have no power, energy, or GPU metrics tables.
+The logs recover update timestamps but not energy over those intervals.
 
 ## Outcomes and evidence
 

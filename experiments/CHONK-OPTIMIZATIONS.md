@@ -20,8 +20,8 @@ Keep profiling separate from uninstrumented throughput, and retain every sample 
 | ID | Opportunity | Status and next decision |
 |---|---|---|
 | 1 | **Width-3584 RMSNorm** | **Low priority as a standalone kernel.** [Historical attribution](#1-width-3584-rmsnorm) found a small general-kernel share on Primus-based image 910. Confirm it in the stage/EP profile rather than allocating a dedicated run. |
-| 2 | **Pipeline stage and virtual-chunk balance** | `10/10/12/10` won the [matched layout screen](#2-pipeline-stage-and-virtual-chunk-balance). Profile the winning layout rather than launch a generic layout sweep or VPP4 rerun. |
-| 3 | **UCCL EP dispatch/combine** | [Component screens](#3-uccl-ep-tuning-knobs) favored 24 SMs and found no chunk winner. The matched training screen measured **+2.14%** at 24 SMs; profile that setting to distinguish exposed EP wait, compute overlap, and possible late peers. |
+| 2 | **Pipeline stage and virtual-chunk balance** | `10/10/12/10` won the [matched layout screen](#2-pipeline-stage-and-virtual-chunk-balance). PP3 still had the longest median host call in the bounded profile. No generic layout sweep or VPP4 rerun. |
+| 3 | **UCCL EP dispatch/combine** | [Component screens](#3-uccl-ep-tuning-knobs) found no chunk winner; the matched training screen measured **+2.14%** at 24 SMs. The 24-SM profile points to PP3 notification and progress, but does not distinguish peer readiness from time after submission. |
 | 4 | **Async pipeline P2P** | Old variants parked: async batching failed training parity, stock unbatched overlap slowed the partial window and OOMed, and stream-wait-only OOMed before parity finished. Review a new design with producer/consumer ordering, storage lifetime, and final drain; consider directional communicators independently only when the trace justifies them. |
 | 5 | **LM head and cross-entropy** | Keep token chunking (isolated incremental peak **9.24→4.06 GiB**). Measure final-stage projection/replay and logits traffic; consider chunk-size or fused loss/backward changes without restoring the dense allocation. |
 | 6 | **Less recomputation** | Price FC1 replay, local post-combine projection/add replay, and KDA/QKV/shared-expert recomputes independently. Post-combine replay is local, not another EP exchange. Spend memory only where worst-rank and NUMA headroom support it. |
@@ -30,8 +30,9 @@ Keep profiling separate from uninstrumented throughput, and retain every sample 
 | 9 | **SSSGLU, routing, and permutation** | Preserve routing decisions and FP32 probability gradients. Resolve the earlier weighted SSSGLU compiler-specialization failure before timing. Keep the unproven output-gate fusion parked. |
 | 10 | **Optimizer, accumulation, and launches** | Measure `md_decoupling`/Muon, grad-reduce drain, and FP32 accumulation adds. Consider workspace reuse or batched same-shape updates before reopening fused accumulation. Consider partial graph capture only if traces expose CPU launch gaps in stable compute regions. |
 
-Current order: use the [bounded stage/EP profile](EXPERIMENTS.md#bounded-stage-and-expert-parallel-profile) on the measured `10/10/12/10`, 24-SM configuration to attribute **2/3** and include **1**.
-Choose the next change from the largest exposed opportunity among stage balance, the LM head, replay, and EP.
+Current order: the [bounded stage/EP profile](EXPERIMENTS.md#bounded-stage-and-expert-parallel-profile) on `10/10/12/10` at 24 SMs points to PP3 EP notification and progress as the first lead.
+Before choosing a tuning change, use the [operator follow-up](EXPERIMENTS.md#bounded-ep-lm-head-and-replay-attribution) for EP dependencies, LM-head projection/loss/backward, and replay.
+Compare these with expert and dense compute, attention, KDA, and optimizer activity; keep standalone RMSNorm parked.
 Design review for **4** can proceed independently, but this backlog does not authorize a launch.
 
 ## 1. Width-3584 RMSNorm
@@ -82,7 +83,8 @@ uv run --locked python experiments/validation/chonk_rmsnorm_trace.py "$trace_dir
 - If the current sample confirms a small exposed share, park specializing the standalone norm and use the capture for stage/EP attribution.
   If a real opportunity remains, benchmark at the observed shapes and strides against TE, with forward, dinput and dgamma checks, the same epsilon/cast points, and replay compatibility before a full-model timing arm.
 
-**Status:** historical trace measured and offline analyzer tested; no dedicated RMSNorm run or kernel implementation planned unless the broader profile shows more exposed cost.
+**Status:** the historical trace and the 24-SM stage/EP capture keep standalone RMSNorm low priority.
+General TE RMSNorm occupied **1.14–1.69%** of the current sampled windows; this is kernel activity, not exposed training time.
 
 ## 2. Pipeline stage and virtual-chunk balance
 

@@ -17,6 +17,8 @@ The cards give the main result for each track.
 Performance strips identify the job, update window, routing, and type of comparison for selected training results.
 They do not combine component timings and training results into one trend.
 Expandable notes hold technical details for selected cases.
+The Chonk diagrams compare the early BF16 recipe with the revised native-FP8 execution.
+`images.qmd` records the inspected image digests, package versions, and the communication paths used in the experiments.
 The page does not prescribe a performance workflow or claim that the gains transfer to other workloads.
 
 The prose uses short sentences inspired by [ASD-STE100 guidance](https://www.asd-ste100.org/about_STE.html#article07-3g).

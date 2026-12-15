@@ -24,26 +24,30 @@ tokens/s/GPU on MI300A · updates 11–26 · job `806167`
 :::
 
 ::: {.metric}
-**~2,185**
+**2,186.34**
 
-tokens/s/GPU on GH200 · update 3 · job `5530059`
+tokens/s/GPU on GH200 · update 3 · Andrés’s job `5530059`
 :::
 
 ::: {.metric}
-**~88%**
+**87.54%**
 
 of the reported GH200 rate
 :::
 :::
 
-The GH200 result is a historical reference, not a matched hardware comparison.
+Andrés’s training log confirms the GH200 rate.
+This is a historical reference, not a matched hardware comparison.
 The layout, update window, FP8 format, and profiling setup differed.
 :::
 
 ::: {.jump-links role="navigation" aria-label="On this page"}
 - [Three-track timeline](#timeline)
+- [Chonk before and after](#architecture)
+- [Image library inventory](images.qmd)
 - [Throughput at updates 11–26](#throughput)
 - [GH200 reference](#gh200-reference)
+- [Energy per token](#energy)
 - [What the runs established](#open-gates)
 :::
 
@@ -342,11 +346,12 @@ Job `789668` · updates 3–4 · forced routing
 
 #### GH200 supplied a separate profile
 
-The Daint run used image `d04ec8ab6bd1…` and the same batch and pipeline layout as its AMD profile reference.
+The Daint runs used the same batch and pipeline layout as the AMD profile reference.
+The reproduction pinned image `d04ec8ab6bd1…`.
 Hopper used E4M3FN and platform-specific memory settings.
-Andrés’s PR #6 used GH200 job `5530059` as its reference: **119.9 s** for update 3, or about **2,185 tokens/s/GPU**.
-The separate GH200 job `5532525` completed four updates and measured **2,175 tokens/s/GPU** on update 3 (**120.5 s**).
-Nsight Systems covered all of update 4.
+The retained log for Andrés’s GH200 job `5530059` confirms **2,186.34 tokens/s/GPU** on update 3 (**119.901 s**).
+The separate GH200 job `5532525` completed four updates and logged **2,175.08 tokens/s/GPU** on update 3 (**120.521 s**).
+In the reproduction, Nsight Systems covered all of update 4.
 These jobs did not measure an updates 11–26 window.
 
 [GH200 runs in PR #5][gh200-pr] · [Andrés’s comparison in PR #6][fc2] · [GH200 platform settings][gh200-ledger]
@@ -361,7 +366,8 @@ Transformer Engine selected a slow `te_kittens` kernel for FC2 input gradients a
 We zero-padded the internal width to **2,048**.
 Outputs, input gradients, and main gradients matched bitwise in the component check.
 At 4,096 tokens per expert, input-gradient time fell from **3.30 to 1.05 ms**.
-In Andrés’s PR #6, job `777846` took about **150 s per update** on updates 3–4, down from about 152 s before padding.
+Andrés’s job `777846` logged **150.061 s** and **150.411 s** on updates 3–4, or **1,744.88 tokens/s/GPU** across the two updates.
+PR #6 reports about 152 s per update before padding.
 Job `789668` reproduced this on the original 16 hosts at **150.39 s** and **149.69 s**, or **1,747.16 tokens/s/GPU** across those two updates.
 Both jobs used forced routing and stopped after update 4.
 Separate profiles still showed waits between stages.
@@ -561,10 +567,93 @@ The result did not change a training default.
 ::::
 :::::
 
+## Chonk before and after {#architecture}
+
+The model kept 42 decoder blocks and a hidden width of 3,584.
+It uses 31 Kimi Delta Attention (KDA) blocks and 11 grouped-query attention (GQA) blocks.
+The first three blocks have a dense MLP; the other 39 use a mixture of experts.
+The diagrams compare the [early AMD BF16 recipe][bf16-architecture] with the [24-SM AMD run][revised-architecture].
+They show how execution changed, not a matched speed comparison.
+
+:::: {.architecture-grid}
+::: {.architecture-panel}
+### Early AMD Chonk
+
+1. **Token IDs → embedding.** Sequence length 4,096.
+2. **42 decoder blocks.** KDA or GQA → dense MLP or MoE → residual output.
+3. **Final RMSNorm → untied language-model head.** Project the microbatch to the full vocabulary (200,064 padded entries), then compute cross-entropy. No token chunking.
+:::
+
+::: {.architecture-panel .architecture-revised}
+### Revised native FP8 Chonk
+
+1. **Token IDs → embedding.** Same sequence length and hidden width.
+2. **Same 42 decoder blocks.** Native FP8 routed-expert math and dispatch; replay selected activations and projections during backward instead of keeping all their intermediates.
+3. **Final RMSNorm → chunked language-model head.** Project and compute the same full-vocabulary loss in chunks of at most **512 tokens**. Rebuild each chunk’s logits in backward and tile the weight-gradient computation. The vocabulary is not split across ranks.
+:::
+::::
+
+### Inside a routed expert
+
+The expert’s two linear projections keep the same logical dimensions.
+The router selects **8 of 256** experts for each token.
+The separate shared expert is not part of the routed dispatch path.
+
+::: {.expert-flow aria-label="Routed expert processing order"}
+1. **Latent projection** · `3584 → 1792`
+2. **Dispatch** · send rows to the selected experts
+3. **FC1** · `1792 → 3840` (gate and value, `1920 + 1920`)
+4. **SSSGLU** · gate the value and apply the router weight · `3840 → 1920`
+5. **FC2** · `1920 → 1792`
+6. **Combine → output projection** · return and sum expert outputs, project `1792 → 3584`, and add the shared-expert output
+:::
+
+:::: {.architecture-grid}
+::: {.architecture-panel}
+**Early execution**
+
+BF16 expert math and the ordinary all-to-all dispatcher.
+Selective recomputation included the MoE block.
+The baseline used microbatch 1 and global batch 512.
+:::
+
+::: {.architecture-panel .architecture-revised}
+**Revised execution**
+
+UCCL EP sends native E4M3FNUZ tokens with FP32 scales on forward dispatch.
+Combine and reverse token traffic remain BF16.
+Expert weights reside in BF16; all six expert matrix multiplications use native E4M3FNUZ, and weight gradients accumulate in FP32.
+
+**FC1 replay** rebuilds the gate/value preactivation in backward.
+**Post-combine replay** rebuilds the output projection and shared-expert addition; it does not rerun expert exchange.
+**FC2 padding** uses `1920 → 2048` internally for the input-gradient and weight-gradient kernels. The forward projection and parameter shape do not change.
+:::
+::::
+
+### Where the blocks ran
+
+Both recipes assign two virtual chunks to each of four physical pipeline stages (PP4/VPP2).
+Read the first virtual chunk across PP0–PP3, then the second.
+The embedding stays on PP0 and the language-model head stays on PP3.
+Counts exclude both.
+
+| AMD recipe | PP0 | PP1 | PP2 | PP3 |
+|---|---:|---:|---:|---:|
+| Early BF16 | 3 + 5 | 6 + 6 | 6 + 6 | 5 + 5 |
+| Revised native FP8 (`806167`) | 4 + 6 | 4 + 6 | 5 + 7 | 5 + 5 |
+
+The revised run used microbatch 2, global batch 4,096, and expert parallelism across 16 ranks per stage.
+The dense MLP width also changed from 17,280 to 8,960, and the timing run used fixed-seed forced-balanced routing instead of the early quantile-balancing policy.
+RCCL kept blocking batched pipeline transfers and a 16-channel cap.
+The expert path overlapped communication with compute and kept delayed expert weight gradients.
+The 24-SM setting applied to expert communication, not the pipeline or the model.
+
+[Early BF16 recipe][bf16-architecture] · [Revised FP8 recipe][revised-architecture] · [FC2 contribution][fc2]
+
 ## Throughput at updates 11–26 {#throughput}
 
 The table covers jobs that reached update 26.
-Andrés’s four-update run and its reproduction measured about 1,750 tokens/s/GPU on updates 3–4, not on updates 11–26.
+Andrés’s four-update run and its reproduction measured **1,744.88** and **1,747.16 tokens/s/GPU** on updates 3–4, not on updates 11–26.
 All five jobs in the table used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
 Job `805957` was the reference for two matched comparisons: layout versus `806022` and SM count versus `806167`.
 Jobs `789768` and `801165` were standalone runs.
@@ -590,14 +679,42 @@ The update-2 point uses the cumulative time through update 2.
 
 [Historical plot data](data/789768-throughput.csv) · [Measurement policy][method]
 
-### GH200 reference {#gh200-reference}
+### Andrés’s logged results and the fastest MI300A run {#gh200-reference}
 
-In [Andrés’s PR #6][fc2], the padded MI300A run `777846` reached about **1,750 tokens/s/GPU** on updates 3–4, about **80%** of the **2,185 tokens/s/GPU** from GH200 job `5530059` on update 3.
-In the historical profiles, PP3 spent **82 vs. 34 ms** per call in FP8 expert matrix multiplications and **169 vs. 84 ms** waiting for expert-parallel peers, on MI300A and GH200 respectively.
-The pipeline bubble was **1.2%** on both.
+The training logs confirm the rates behind [Andrés’s PR #5][gh200-pr] and [PR #6][fc2].
 
-The later `10/10/12/10` MI300A run with 24 SMs measured **1,913.94 tokens/s/GPU** over updates 11–26, about **88%** of that GH200 reference.
-This ratio gives context, not a matched hardware comparison: the layout, timing window, FP8 format, and profiling setup differed.
+::: {.throughput-windows}
+| Run (64 accelerators) | Logged window | s/update | Tokens/s/GPU |
+|---|---|---:|---:|
+| Andrés’s GH200 reference `5530059` | Update 3 | 119.901 | 2,186.34 |
+| Andrés’s GH200 reproduction `5532525` | Update 3 | 120.521 | 2,175.08 |
+| Andrés’s padded MI300A `777846` | Updates 3–4 | 150.236 | 1,744.88 |
+| Fastest verified MI300A `806167` | Updates 11–26 | 136.966 | 1,913.94 |
+
+: Mean seconds per update and aggregate throughput over each listed window.
+:::
+
+The fastest MI300A run logged **9.69% higher throughput** than Andrés’s earlier MI300A run and reached **87.54% of his GH200 reference**.
+It used a warm cache, the `10/10/12/10` layout, the refreshed image, and 24 EP SMs.
+The historical layouts were `10/10/11/11`.
+The windows and startup conditions differ; the GH200 run also used a different FP8 format and profiling setup.
+These ratios describe measured runs, not a matched speedup or a hardware-only comparison.
+
+For attribution, Andrés compared the separate MI300A trace `777860` with the GH200 trace `5530059`.
+In that comparison, PP3 spent **82 vs. 34 ms** per call on FP8 expert matrix multiplications and **169 vs. 84 ms** waiting for expert-parallel peers, on MI300A and GH200 respectively.
+The ideal schedule bubble was **1.2%** on both.
+Those profile figures do not measure the later `806167` timing run.
+
+## Energy per token {#energy}
+
+Beverin and Daint recorded [whole-allocation node energy][slurm-energy].
+The totals include startup, warm-up, and teardown.
+The GH200 reference finished four updates, while the fastest MI300A run finished 26.
+We keep the [allocation records][energy-records] but do not use them to rank the platforms.
+
+A steady-state comparison would measure whole-node energy over the same warm, unprofiled training window on both systems.
+For updates 11–26, that means the energy used from the end of update 10 to the end of update 26, divided by the tokens processed in those 16 updates.
+The historical runs do not provide that comparison.
 
 ## What the runs established {#open-gates}
 
@@ -619,6 +736,8 @@ The EP16 component tests did not change the training default.
 [edf]: https://github.com/boeschf/apertus-amd/blob/main/src/apertus_amd/runs.py#L70-L84
 [mid-reference]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#mid-4b
 [kda-baseline]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#kda-chonk-baseline-primary-target
+[bf16-architecture]: https://github.com/boeschf/apertus-amd/blob/main/experiments/moe-chonk-kda-m1072583a9632-icb5a384016a9/experiment.toml
+[revised-architecture]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-vpp2-uccl-ep24-warm26-primus268/experiment.toml
 [compilation]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#compilation-and-performance-work
 [native]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#swiss-ai-chonk-alignment-and-native-fnuz-qualification
 [matched-send]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-swissai-resident-fnuz-i910bfcf936d3/EXECUTION.md#762041-matched-p2p-trace-stage-2-did-not-reach-the-forward-send
@@ -648,6 +767,8 @@ The EP16 component tests did not change the training default.
 [sms]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-uccl-ep16-sms-primus268/experiment.toml
 [chunks]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-uccl-ep16-chunks-primus268/experiment.toml
 [method]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#measurement-rules
+[slurm-energy]: https://slurm.schedmd.com/sacct.html#OPT_ConsumedEnergyRaw
+[energy-records]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#allocation-energy
 [receipts]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#outcomes-and-evidence
 [ledger]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md
 [backlog]: https://github.com/boeschf/apertus-amd/blob/main/experiments/CHONK-OPTIMIZATIONS.md

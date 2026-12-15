@@ -222,6 +222,74 @@ def test_stage_ep_trace_requires_every_nested_call_range(tmp_path):
     assert V["profile_artifacts"](tmp_path, (rank,), require_calls=True) == [f"rocprof/rank-{rank}/{pid}_results.db"]
 
 
+def test_stage_ep_operator_trace_checks_counts_calls_and_hip_links(tmp_path):
+    sqlite3 = pytest.importorskip("sqlite3")
+    rank, pid = 48, 123
+    state = V["StageOperatorRanges"]
+    path = tmp_path / f"operator-ranges-rank-{rank}.json"
+    windows, rows, launch_ids = [], [], []
+    with sqlite3.connect(":memory:") as db:
+        db.executescript("""
+            CREATE TABLE regions (pid, tid, name, start, end, stack_id, category);
+            CREATE TABLE rocpd_kernel_dispatch (guid, event_id, start);
+            CREATE TABLE rocpd_event (guid, id, parent_stack_id);
+            CREATE TABLE hip_events (pid, name, source_queue_id);
+        """)
+        db.execute("INSERT INTO hip_events VALUES (?, 'HIP_EVENT_WAIT', 4)", (pid,))
+        for u in (3, 4):
+            labels, identities = {}, {}
+            for c in range(33, 49):
+                f, b = c - 1, c - 6
+                identities[str(c)] = {"f": [f, f // 4 % 2], "b": [b, 1 - b // 4 % 2]}
+                lo = u * 1_000_000 + c * 1000
+                rows.append((pid, 1, f"apertus-update-{u}-call-{c}", lo, lo + 1000, 0, "MARKER"))
+                ops = {"ep.dispatch-fwd.layout": 5, "expert.forward": 5, "expert.backward": 5,
+                       "replay.post-combine": 5, **dict.fromkeys(
+                           ("replay.fc1", "replay.layernorm", "replay.shared-expert", "replay.kda-core",
+                            "kda.core", "kda.backward", "attention.forward", "expert.delayed-wgrad"), 1)}
+                for leg in state.EP:
+                    ops.update({leg: 5, f"{leg}.buffer": 5, f"{leg}.consumer-wait": 5})
+                if f // 4 % 2:
+                    ops.update({"lm-head.forward": 1, "lm-head.forward.loss": 16})
+                if not b // 4 % 2:
+                    ops.update({"lm-head.backward": 1, "lm-head.backward.loss": 16, "lm-head.backward.loss-grad": 16})
+                start = lo + 1
+                for op, n in ops.items():
+                    label = f"apertus-ops-u{u}-c{c}.{op}"
+                    labels[label] = n
+                    for i in range(n):
+                        rows.append((pid, 2, label, start, start + 4, 0, "MARKER"))
+                        if i == 0 and op.endswith(".consumer-wait"):
+                            rows.append((pid, 2, "hipStreamWaitEvent", start + 1, start + 2, 0, "HIP_RUNTIME_API_EXT"))
+                        elif i == 0:
+                            launch_ids.append(start)
+                            rows.append((pid, 2, "hipLaunchKernel", start + 1, start + 2, start, "HIP_RUNTIME_API_EXT"))
+                        start += 5
+            windows.append(dict(update=u, calls=identities, labels=labels))
+        receipt = dict(rank=rank, windows=windows)
+        path.write_text(json.dumps(receipt))
+        db.executemany("INSERT INTO regions VALUES (?,?,?,?,?,?,?)", rows)
+        db.executemany("INSERT INTO rocpd_event VALUES ('trace',?,?)", ((s, s) for s in launch_ids))
+        db.executemany("INSERT INTO rocpd_kernel_dispatch VALUES ('trace',?,?)", ((s, s + 5) for s in launch_ids))
+        V["operator_receipt"](tmp_path, db, rank, pid)
+
+        identities = receipt["windows"][0]["calls"]
+        identities["33"]["b"][0] += 1
+        path.write_text(json.dumps(receipt))
+        with pytest.raises(ValueError, match="unexpected virtual microbatch"):
+            V["operator_receipt"](tmp_path, db, rank, pid)
+        identities["33"]["b"][0] -= 1
+        path.write_text(json.dumps(receipt))
+
+        db.execute("UPDATE regions SET end=end+1000 WHERE name='apertus-ops-u3-c33.replay.kda-core'")
+        with pytest.raises(ValueError, match="outside its owning call"):
+            V["operator_receipt"](tmp_path, db, rank, pid)
+        db.execute("UPDATE regions SET end=end-1000 WHERE name='apertus-ops-u3-c33.replay.kda-core'")
+        db.execute("DELETE FROM rocpd_event")
+        with pytest.raises(ValueError, match="missing HIP launch/event evidence"):
+            V["operator_receipt"](tmp_path, db, rank, pid)
+
+
 def test_image_parity_requires_final_identity_and_each_incremental_sample(tmp_path):
     rank = 0
     hosts = V["FC2_PAD_REPRO_HOSTS"].split(",")

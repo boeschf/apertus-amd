@@ -1,6 +1,6 @@
 """CPU checks for the balanced Chonk ROCm profile and its capture gates."""
 
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from copy import deepcopy
 import json
 import os
@@ -18,6 +18,66 @@ from apertus_amd.runs import edf
 
 ROOT = Path(__file__).resolve().parents[1]
 V = runpy.run_path(ROOT / "experiments/validation/chonk_fnuz_oom.py")
+
+
+def test_stage_operator_ranges_preserve_descriptors_and_unwind():
+    seen = []
+    state = V["StageOperatorRanges"](lambda name: seen.append(name.decode()) or 0,
+                                     lambda: seen.append("pop") or 0)
+
+    class Module:
+        @staticmethod
+        def outer(value):
+            return Module.inner(value)
+
+        @staticmethod
+        def inner(value):
+            if value is None:
+                raise RuntimeError("original error")
+            return value
+
+    descriptor = vars(Module)["inner"]
+    payload = object()
+    expected = state.steady_identity(3, 33)
+    args = dict(f_virtual_microbatch_id=32, b_virtual_microbatch_id=27,
+                get_model_chunk_id=lambda i, forward: i // 4 % 2 if forward else 1 - i // 4 % 2)
+    with ExitStack() as stack:
+        state.patch(stack, Module, "outer", "test", parent=True)
+        state.patch(stack, Module, "inner", state.child("child", parents=("test",)))
+        assert Module.outer(payload) is payload and not seen
+        with pytest.raises(RuntimeError, match="original error"), state.call(3, 33, args):
+            assert state.calls[(3, 33)] == expected
+            Module.outer(None)
+        assert seen == ["apertus-ops-u3-c33.test", "apertus-ops-u3-c33.test.child", "pop", "pop"]
+        assert state.active is None and state.parent.get() is None
+        assert Module.outer(payload) is payload and len(seen) == 4
+    assert vars(Module)["inner"] is descriptor
+
+
+def test_stage_operator_ranges_bound_and_checkpoint_replay(monkeypatch):
+    seen = []
+    state = V["StageOperatorRanges"](lambda name: seen.append(name.decode()) or 0, lambda: 0)
+    monkeypatch.setattr(state, "LIMIT", 1)
+
+    class Model:
+        def core(self, x):
+            return x
+
+    def checkpoint(function, x, **kwargs):
+        assert kwargs == dict(use_reentrant=False)
+        return function(x), function
+
+    marker = state.kda_checkpoint(checkpoint, Model.core)
+    result, replay = marker(Model().core, 3, use_reentrant=False)
+    assert result == 3 and seen == []
+    args = dict(f_virtual_microbatch_id=32, b_virtual_microbatch_id=27,
+                get_model_chunk_id=lambda i, forward: 0 if forward else 1)
+    with state.call(3, 33, args):
+        assert replay(4) == 4
+        with pytest.raises(ValueError, match="exceeded"):
+            replay(5)
+    assert seen == ["apertus-ops-u3-c33.replay.kda-core"]
+    assert state.active is None
 
 
 def _snapshot(profile):
