@@ -8,14 +8,96 @@ import tomllib
 
 import pytest
 
-from apertus_amd import cache, runtime
-from apertus_amd.config import resolve
+from apertus_amd import cache, experiment_inputs, runtime
+from apertus_amd.config import require_launchable, resolve
 
 
 ROOT = Path(__file__).resolve().parents[1]
 OLD = ROOT / "experiments/chonk-vpp2-fc2pad-quiet-perf-m804dfd1abd3c-i910bfcf936d3"
 NEW = ROOT / "experiments/chonk-vpp2-fc2pad-quiet-perf-m07e5bd2a4001-ic6430be1510f"
 V = runpy.run_path(ROOT / "experiments/validation/chonk_fnuz_oom.py")
+
+
+def test_fused_wgrad_uses_signed_source_and_does_not_change_the_old_cache(monkeypatch, tmp_path):
+    resources = dict(site=ROOT / "config.toml", submit=True, reservation="cscs",
+                     nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True,
+                     cpus_per_task=48, cpu_bind="map_ldom:0,1,2,3")
+    warm_options = dict(time=V["FC2_UNBATCHED_TIME"], cache_mode="warm", cache_generation=V["WGRAD_WARM_PIN"][0])
+    seed = resolve(ROOT / "experiments" / V["WGRAD_SEED"], **resources,
+                   time=V["PROFILE_TIME"], cache_mode="cold")
+    warm = resolve(ROOT / "experiments" / V["WGRAD_TIMING"], **resources, **warm_options)
+    old = resolve(ROOT / "experiments" / V["CE_STATS_TIMING"], **resources, **warm_options)
+    keys = ("tree", "sha256", "manifest_sha256")
+    old["source_snapshot"] = dict(zip(keys, V["CE_STATS_SNAPSHOT"], strict=True))
+    target = "gfx942:sramecc+:xnack-"
+    assert cache.identity(runtime.compiler_cache_descriptor(old, target)) == (
+        "dee959ca35c902c9797d46a6635295ff8af4ee309592c57f9ce799d9aad4e074"
+    )
+    assert warm["args"] == old["args"]
+    assert all(warm[k] == old[k] for k in ("image", "environment", "entrypoint", "resources"))
+    table = experiment_inputs.WGRAD_TABLE
+    assert {k: v for k, v in warm["gemm_tuning"].items() if k != table} == old["gemm_tuning"]
+    assert warm["gemm_tuning"][table]["sha256"] == V["WGRAD_TABLE_SHA"]
+    assert seed["source"] == warm["source"]
+    assert seed["source"]["commit"] == V["WGRAD_SOURCE_PIN"][0]
+    require_launchable(seed)
+    require_launchable(warm)
+    validation = V["timing_screen_profile"].__globals__
+    signed_snapshot = dict(zip(keys, V["WGRAD_SOURCE_PIN"][1:], strict=True))
+    seed["source_snapshot"] = warm["source_snapshot"] = signed_snapshot
+    assert V["timing_screen_profile"](seed)
+    assert V["timing_screen_profile"](warm)
+    changed = deepcopy(warm)
+    changed["cache"]["generation"] = "0" * 64
+    with pytest.raises(ValueError, match="unexpected quiet"):
+        V["timing_screen_profile"](changed)
+    monkeypatch.setitem(validation, "WGRAD_SOURCE_PIN", None)
+    for settings in (seed, warm):
+        settings["source"]["commit"] = "4" * 40
+        settings["source_snapshot"] = dict(zip(keys, ("5" * 40, "6" * 64, "8" * 64), strict=True))
+        with pytest.raises(ValueError, match="signed source"):
+            V["timing_screen_profile"](settings)
+    monkeypatch.setitem(validation, "WGRAD_SOURCE_PIN",
+                        (warm["source"]["commit"], *(warm["source_snapshot"][k] for k in keys)))
+    for settings in (seed, warm):
+        assert V["timing_screen_profile"](settings)
+        changed = deepcopy(settings)
+        changed["gemm_tuning"][table]["sha256"] = "0" * 64
+        with pytest.raises(ValueError, match="table"):
+            V["timing_screen_profile"](changed)
+    assert runtime.compiler_cache_descriptor(seed, target) == runtime.compiler_cache_descriptor(warm, target)
+    assert runtime.compiler_cache_descriptor(warm, target) != runtime.compiler_cache_descriptor(old, target)
+    output = tmp_path / "output"
+    output.mkdir()
+    experiment_inputs.freeze(warm, tmp_path)
+    assert len(list((tmp_path / "gemm-inputs").glob("*.csv"))) == 3
+    env = experiment_inputs.prepare_gemm(warm, tmp_path, output, 48, 0)
+    assert experiment_inputs.WGRAD_ENV not in experiment_inputs.gemm_environment(old, output, 48)
+    assert Path(env[experiment_inputs.WGRAD_ENV]).read_bytes() == Path(warm["gemm_tuning"][table]["path"]).read_bytes()
+    with pytest.raises(ValueError, match="checksum"):
+        (tmp_path / "gemm-inputs" / experiment_inputs.WGRAD_FILE).write_text("drift")
+        experiment_inputs.prepare_gemm(warm, tmp_path, output, 49, 1)
+    experiment_inputs.require_warm_helpers(old, {})
+    with pytest.raises(ValueError, match="no rebuild"):
+        experiment_inputs.require_warm_helpers(warm, {})
+    experiment_inputs.require_warm_helpers(warm, {f"helpers/{experiment_inputs.WGRAD_HELPER}": {}})
+
+
+def test_fused_wgrad_logs_reject_wrong_ids_and_fallback(tmp_path, monkeypatch):
+    helper = "a" * 64
+    monkeypatch.setitem(V["timing_screen_profile"].__globals__, "WGRAD_WARM_PIN", ("7" * 64, "9" * 64, helper))
+    for node in range(16):
+        (tmp_path / f"prepare-{node}-1.log").write_text(f"Restored LM-head hipBLASLt bridge {helper}\n")
+    bridges = V["fused_wgrad_bridges"](tmp_path, True)
+    line = f"LM_HEAD_FP32_WGRAD full=95991 tail=96167 workspace=0 table={V['WGRAD_TABLE_SHA']} bridge={helper}\n"
+    V["verify_fused_wgrad_log"](line, 48, bridges)
+    V["verify_fused_wgrad_log"]("", 47, bridges)
+    for text, rank in ((line, 0), ("", 48), (line.replace("95991", "95986"), 48)):
+        with pytest.raises(ValueError, match="pinned algorithms"):
+            V["verify_fused_wgrad_log"](text, rank, bridges)
+    (tmp_path / "prepare-0-1.log").write_text(f"Built LM-head hipBLASLt bridge {helper}\n")
+    with pytest.raises(ValueError, match="missing approved restored"):
+        V["fused_wgrad_bridges"](tmp_path, True)
 
 
 def test_primus_recipe_keeps_workload():

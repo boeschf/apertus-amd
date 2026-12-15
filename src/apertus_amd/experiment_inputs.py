@@ -11,8 +11,18 @@ EXECUTION_KEYS = frozenset({
     "HSA_KERNARG_POOL_SIZE", "TORCH_FR_BUFFER_SIZE", "TORCH_NCCL_TRACE_BUFFER_SIZE",
     "TORCH_NCCL_ENABLE_TIMING", "TORCH_NCCL_DUMP_ON_TIMEOUT", "TORCH_NCCL_DEBUG_INFO_TEMP_FILE",
 })
-GEMM_PREFIXES = ("PYTORCH_TUNABLEOP_", "TE_HIPBLASLT_")
+WGRAD_TABLE = "lm_head_wgrad_hipblaslt"
+WGRAD_FILE = "lm-head-wgrad-hipblaslt.csv"
+WGRAD_ENV = "MEGATRON_LM_HEAD_WGRAD_HIPBLASLT_TABLE"
+WGRAD_HELPER = "megatron/core/models/gpt/_lm_head_wgrad_hipblaslt.so"
+GEMM_PREFIXES = ("PYTORCH_TUNABLEOP_", "TE_HIPBLASLT_", WGRAD_ENV)
 TABLES = ("tunableop", "hipblaslt")
+
+
+def tuning_tables(tuning):
+    """Keep the new direct table absent from historical recipes and identities."""
+    return {**{k: f"{k}.csv" for k in TABLES},
+            **({WGRAD_TABLE: WGRAD_FILE} if WGRAD_TABLE in tuning else {})}
 
 
 def declared_execution_environment(value):
@@ -28,9 +38,10 @@ def declared_execution_environment(value):
 def identity(value):
     """Return path-independent inputs for provenance and cache compatibility."""
     gemm = value.get("gemm_tuning", {})
+    tables = tuning_tables(gemm)
     return {
         "execution_environment": declared_execution_environment(value),
-        "gemm_tuning": {k: v["sha256"] if k in TABLES else v for k, v in gemm.items()},
+        "gemm_tuning": {k: v["sha256"] if k in tables else v for k, v in gemm.items()},
     }
 
 
@@ -41,6 +52,8 @@ def identity_digest(value):
 
 def resolve(value, recipe: Path, base_env):
     """Validate the optional recipe inputs and resolve verified table paths."""
+    if WGRAD_ENV in base_env:
+        raise ValueError(f"{WGRAD_ENV} is set exclusively by the frozen direct wgrad table")
     if (value["procedure"]["kind"] == "commands"
             and ({"execution_environment", "gemm_tuning", "legacy_cache_inputs_sha256"} & value.keys())):
         raise ValueError("native commands do not use training execution or GEMM inputs")
@@ -66,9 +79,13 @@ def resolve(value, recipe: Path, base_env):
             raise ValueError("gemm_tuning owns tuning library environment")
         mode = tuning.get("mode")
         if mode == "load-only":
-            if set(tuning) != {"mode", *TABLES}:
-                raise ValueError("load-only GEMM tuning requires both pinned CSVs")
-            for kind in TABLES:
+            tables = tuning_tables(tuning)
+            if set(tuning) != {"mode", *tables}:
+                raise ValueError("load-only GEMM tuning requires both pinned library CSVs")
+            if WGRAD_TABLE in tables and (value["procedure"]["kind"] != "cache_probe"
+                                         or "legacy_cache_inputs_sha256" in value):
+                raise ValueError("direct LM-head wgrad tuning requires a current cache probe")
+            for kind in tables:
                 record = tuning[kind]
                 if (not isinstance(record, dict) or set(record) != {"path", "sha256"}
                         or not isinstance(record["path"], str) or not isinstance(record["sha256"], str)
@@ -121,13 +138,15 @@ def freeze(value, run):
         return
     directory = run / "gemm-inputs"
     directory.mkdir()
-    for kind in TABLES:
+    for kind, name in tuning_tables(tuning).items():
         record = tuning[kind]
-        (directory / f"{kind}.csv").write_bytes(checked_table(Path(record["path"]), record["sha256"]))
+        (directory / name).write_bytes(checked_table(Path(record["path"]), record["sha256"]))
 
 
 def execution_environment(value, inherited):
     """Return managed variables to apply before Torch; reject undeclared ambient controls."""
+    if WGRAD_ENV in inherited or WGRAD_ENV in value["environment"]:
+        raise ValueError(f"{WGRAD_ENV} is set exclusively by the frozen direct wgrad table")
     if "execution_environment" not in value and "gemm_tuning" not in value:
         return {}
     base = value["environment"]
@@ -145,11 +164,14 @@ def gemm_environment(value, output, rank):
     tuning = value.get("gemm_tuning", {})
     if tuning.get("mode") == "load-only":
         directory = output / "tuned-gemm"
-        return {
+        env = {
             "PYTORCH_TUNABLEOP_ENABLED": "1", "PYTORCH_TUNABLEOP_TUNING": "0",
             "PYTORCH_TUNABLEOP_FILENAME": str(directory / f"tunableop-rank-{rank}-%d.csv"),
             "TE_HIPBLASLT_ALGO_LOAD": str(directory / f"te-algos-rank-{rank}.csv"),
         }
+        if WGRAD_TABLE in tuning:
+            env[WGRAD_ENV] = str(directory / f"lm-head-wgrad-hipblaslt-rank-{rank}.csv")
+        return env
     if tuning.get("mode") == "record":
         env = {
             "TE_HIPBLASLT_TUNING_RUN_COUNT": str(tuning["te_run_count"]),
@@ -170,12 +192,13 @@ def prepare_gemm(value, run, output, rank, local_rank):
     if not env:
         return env
     if value["gemm_tuning"]["mode"] == "load-only":
-        for kind, destination in (
-            ("tunableop", env["PYTORCH_TUNABLEOP_FILENAME"].replace("%d", str(local_rank))),
-            ("hipblaslt", env["TE_HIPBLASLT_ALGO_LOAD"]),
-        ):
-            data = checked_table(run / "gemm-inputs" / f"{kind}.csv", value["gemm_tuning"][kind]["sha256"])
-            path = Path(destination)
+        files = {"tunableop": env["PYTORCH_TUNABLEOP_FILENAME"].replace("%d", str(local_rank)),
+                 "hipblaslt": env["TE_HIPBLASLT_ALGO_LOAD"]}
+        if WGRAD_ENV in env:
+            files[WGRAD_TABLE] = env[WGRAD_ENV]
+        for kind, name in tuning_tables(value["gemm_tuning"]).items():
+            data = checked_table(run / "gemm-inputs" / name, value["gemm_tuning"][kind]["sha256"])
+            path = Path(files[kind])
             path.parent.mkdir(exist_ok=True)
             with path.open("xb") as stream:
                 stream.write(data)
@@ -184,3 +207,10 @@ def prepare_gemm(value, run, output, rank, local_rank):
             if key in env:
                 Path(env[key]).parent.mkdir(exist_ok=True)
     return env
+
+
+def require_warm_helpers(value, files):
+    """Prevent a warm fused-wgrad run from compiling a missing native bridge."""
+    if (WGRAD_TABLE in value.get("gemm_tuning", {})
+            and f"helpers/{WGRAD_HELPER}" not in files):
+        raise ValueError("warm direct wgrad requires the verified seed bridge; no rebuild")

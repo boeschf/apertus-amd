@@ -7,6 +7,7 @@ page-layout: full
 [Back to the retrospective](index.qmd)
 
 The SHA-256 values identify the inspected SquashFS images.
+This page and the [retrospective](index.qmd) use the first eight characters of each digest as the image label.
 The versions come from the images’ package metadata, native library records, and `/opt/alps` build records.
 An installed library is not evidence that Chonk used it.
 The run and component records below identify the paths that were exercised.
@@ -14,14 +15,14 @@ The run and component records below identify the paths that were exercised.
 ## Communication libraries
 
 ::: {.inventory-table tabindex="0" role="region" aria-label="Communication library versions"}
-| Image | GPU collectives | AWS OFI plugin · libfabric/CXI | Open MPI · UCX · UCC | Expert exchange |
-|---|---|---|---|---|
-| `0662f3a37ef3…` · early ROCm base | RCCL `2.30.4`, bundled with ROCm 10.0 | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | Not part of the base tests |
-| `cb5a384016a9…` · rebuilt Primus 26.8 | RCCL `2.30.4` | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | Early BF16 Chonk used ordinary all-to-all |
-| `910bfcf936d3…` · image 910 | RCCL `2.30.4` | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | UCCL `52d4184c89de` · DeepEP API |
-| `c6430be1510f…` · refreshed Primus 26.8 | RCCL `2.30.4`, different binary | `1.23.0` · `2.7.0` | `5.0.11` · `1.23.0` · `1.9.0` | UCCL `fdfd78fc3fc9` · DeepEP API |
-| `5cfc0fcc26f3…` · early GH200 screens | NCCL `2.30.7` | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | UCCL `18b588a048a3` · DeepEP API |
-| `d04ec8ab6bd1…` · GH200 batched-P2P reproduction | NCCL `2.30.7` | `1.20.0` · `2.6.0` | `5.0.10` · `1.20.1` · `1.8.0` | UCCL `fdfd78fc3fc9` · DeepEP API |
+| Image | GPU collectives | AWS OFI plugin · libfabric/CXI | Expert exchange |
+|---|---|---|---|
+| `0662f3a3` | RCCL `2.30.4`, bundled with ROCm 10.0 | `1.20.0` · `2.6.0` | Not part of the base tests |
+| `cb5a3840` | RCCL `2.30.4` | `1.20.0` · `2.6.0` | Early BF16 Chonk used ordinary all-to-all |
+| `910bfcf9` | RCCL `2.30.4` | `1.20.0` · `2.6.0` | UCCL `52d4184c89de` · DeepEP API |
+| `c6430be1` | RCCL `2.30.4`, different binary | `1.23.0` · `2.7.0` | UCCL `fdfd78fc3fc9` · DeepEP API |
+| `5cfc0fcc` | NCCL `2.30.7` | `1.20.0` · `2.6.0` | UCCL `18b588a048a3` · DeepEP API |
+| `d04ec8ab` | NCCL `2.30.7` | `1.20.0` · `2.6.0` | UCCL `fdfd78fc3fc9` · DeepEP API |
 
 : Image stack. The OFI plugin is `aws-ofi-rccl` on AMD and `aws-ofi-nccl` on NVIDIA.
 :::
@@ -32,9 +33,6 @@ The run and component records below identify the paths that were exercised.
 - **Expert dispatch and combine:** The native FP8 recipes use Megatron’s DeepEP interface with UCCL EP and select CXI explicitly.
   This is separate from the AWS OFI path used by RCCL or NCCL.
   These images report UCCL package `0.1.1` and DeepEP wrapper `0.1.0`; the source revision distinguishes the builds.
-- **MPI, UCX, UCC, and process support:** The images also ship these libraries, PMIx, and hwloc.
-  The early GPU-aware MPI smoke tests exercised MPI.
-  This does not make MPI the backend for Chonk’s pipeline or expert transfers.
 - **Other communication paths:** The GH200 images include NVSHMEM `3.6.5`.
   That is not evidence that NVSHMEM carried the measured UCCL exchange.
   Gloo was used for CPU metadata in a separate AMD checkpoint trial, not as the training collective backend.
@@ -47,7 +45,7 @@ The OFI plugin pins are `a2a6d08ea982` for `1.20.0` and `ad3a3c25f3e8` for `1.23
 ## Compute libraries
 
 ::: {.inventory-table tabindex="0" role="region" aria-label="Compute library versions"}
-| Component | Primus 26.8 app images (`cb5a…`, `910b…`, `c643…`) | GH200 app images (`5cfc…`, `d04e…`) |
+| Component | AMD (`cb5a3840`, `910bfcf9`, `c6430be1`) | GH200 (`5cfc0fcc`, `d04ec8ab`) |
 |---|---|---|
 | GPU runtime | ROCm SDK `10.1.0` · HIP `7.16.26385` | CUDA `13.3` · NGC PyTorch `26.06` base |
 | PyTorch | `2.14.0+rocm10.1.0` | `2.13.0a0+8145d630e8.nv26.6.54250401` |
@@ -56,9 +54,9 @@ The OFI plugin pins are `a2a6d08ea982` for `1.20.0` and `ad3a3c25f3e8` for `1.23
 | Attention and convolution packages | AITER `0.1.22.post1` · FlashAttention `2.8.4` · causal-conv1d `1.5.0.post8`; TE/Composable Kernel is also present | FlashAttention `2.7.4.post1+git5231d95fe1.54157505` · FlashAttention 3 `3.0.0` · causal-conv1d `1.7.0` |
 | Linear attention | Flash Linear Attention (FLA) `0.5.2` | Flash Linear Attention `0.5.2`, packaged revision `1820dba7e15f` |
 | Matrix multiply libraries | hipBLASLt `libhipblaslt.so.1.4` · rocBLAS · Primus-Turbo `0.5.1.dev7` | cuBLAS/cuBLASLt · DeepGEMM `2.6.1+559d79f` · nv-grouped-gemm `1.1.4.post8` (`0df11163e7e2`) |
-| Emerging Optimizers | `0.3.1` in `cb5a…` and `910b…`; `0.4.0` (`925e1bfe32b3`) in `c643…` | `0.2.0` (`cc1385eec196`) |
+| Emerging Optimizers | `0.3.1` in `cb5a3840` and `910bfcf9`; `0.4.0` (`925e1bfe32b3`) in `c6430be1` | `0.2.0` (`cc1385eec196`) |
 
-: Installed compute packages. The early `0662…` base instead had ROCm `10.0.0`, Torch `2.13.0+rocm10.0.0`, and Triton `3.8.0+git4cff872c.rocm10.0.0`.
+: Installed compute packages. The early `0662f3a3` base instead had ROCm `10.0.0`, Torch `2.13.0+rocm10.0.0`, and Triton `3.8.0+git4cff872c.rocm10.0.0`.
 :::
 
 The AMD native-FP8 expert runs used TE’s grouped matrix multiplications with E4M3FNUZ.
@@ -73,7 +71,7 @@ They do not prove that every attention call used AITER or that all shipped kerne
 
 :::: {.image-inventory}
 ::: {.image-record}
-### Early ROCm transport base
+### `0662f3a3` {#image-0662f3a3}
 
 **Digest**
 
@@ -85,7 +83,7 @@ They do not prove that every attention call used AITER or that all shipped kerne
 :::
 
 ::: {.image-record}
-### Rebuilt Primus 26.8
+### `cb5a3840` {#image-cb5a3840}
 
 **Digest**
 
@@ -98,7 +96,7 @@ They do not prove that every attention call used AITER or that all shipped kerne
 :::
 
 ::: {.image-record}
-### Image 910
+### `910bfcf9` {#image-910bfcf9}
 
 **Digest**
 
@@ -111,7 +109,7 @@ They do not prove that every attention call used AITER or that all shipped kerne
 :::
 
 ::: {.image-record}
-### Refreshed Primus 26.8
+### `c6430be1` {#image-c6430be1}
 
 **Digest**
 
@@ -119,12 +117,12 @@ They do not prove that every attention call used AITER or that all shipped kerne
 
 **Use**
 
-: [RCCL component checks][amd-rccl], [image parity comparison][amd-pair], the [matched layout and EP runs][amd-sms], and the [standalone saved-statistics job `807665`](index.qmd#saved-ce).
-  The saved-statistics result did not resolve the failed image-to-image numerical check.
+: [RCCL component checks][amd-rccl], [image parity comparison][amd-pair], the [matched layout and EP runs][amd-sms], the [saved-statistics run](index.qmd#saved-ce), and the [fused-weight-gradient follow-up](index.qmd#fused-wgrad).
+  The standalone results did not resolve the failed image-to-image numerical check.
 :::
 
 ::: {.image-record}
-### Early GH200 app
+### `5cfc0fcc` {#image-5cfc0fcc}
 
 **Digest**
 
@@ -137,7 +135,7 @@ They do not prove that every attention call used AITER or that all shipped kerne
 :::
 
 ::: {.image-record}
-### GH200 batched-P2P reproduction
+### `d04ec8ab` {#image-d04ec8ab}
 
 **Digest**
 

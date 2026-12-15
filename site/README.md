@@ -40,6 +40,7 @@ Pages does not include these local evidence files:
 | Matched SM-count jobs `805957` and `806167` | `output/checks.json` in each run linked from the experiment ledger |
 | EP16 `806002` launch sizing and `806007` chunk screen | `ep-tuning-verification.json` in each run linked from the experiment ledger |
 | Saved cross-entropy statistics: component, seed, and standalone `807665` | [Experiment ledger](../experiments/EXPERIMENTS.md#saved-cross-entropy-statistics-standalone-warm-result), with all training samples in `output/checks.json` and the final rank and cache status in `result.json` |
+| Fused FP32 weight gradient: component, seed `808000`, and standalone `808116` | [Experiment ledger](../experiments/EXPERIMENTS.md#fused-weight-gradient-standalone-warm-result), with all 26 updates and restored helper checks in `output/checks.json` |
 
 ## Pages setup
 

@@ -798,6 +798,7 @@ def main() -> None:
                     if (restored["generation"] != selected["generation"]
                             or not any(name.startswith("triton/") for name in restored["files"])):
                         raise ValueError("warm probe requires the selected portable Triton generation")
+                    experiment_inputs.require_warm_helpers(settings, restored["files"])
                     write_json(directory / f"cache-hydration-rank-{rank}.json", dict(
                         rank=rank, generation=restored["generation"], sha256=restored["sha256"],
                         files=len(restored["files"]), payload_bytes=sum(r["size"] for r in restored["files"].values()),

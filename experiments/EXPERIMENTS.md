@@ -310,6 +310,31 @@ It retains bounded parser/header/version metadata without invoking help/version 
 It profiles one update after step 10 on ranks 0/1 and 32/33, covering both pipeline stages and local-rank-0 versus local-rank-1 behavior.
 Traces are retained under `output/torch_profile/`; use unprofiled runs for throughput comparisons.
 
+### Early BF16 Chonk results
+
+The [baseline records](../artifacts/investigations/compilation-performance/FINAL-SUMMARY.md) distinguish the SWA compatibility trial, Mid-4B, and full KDA Chonk.
+KDA Chonk jobs `737488` and `737489` each completed 60 BF16 updates at microbatch 1 and global batch 512; `737489` failed cache-publication coordination after training and checkpoint checks finished.
+The checkpoint files were inventoried but not verified by a full-model restart.
+
+The [early optimization records](../artifacts/investigations/performance-next/STATUS.md) track these separate outcomes:
+
+- The early PR #73 RCCL tests `737723`/`737724` passed with GPU IPC enabled.
+  Initial full Chonk job `737799` stalled.
+  Eager job `738171` and compiled job `740130` later completed 26 BF16 updates with GPU IPC enabled, without qualifying the later FP8 workload or restart.
+- A component test found that histogram routing could select different experts at a tie when backward recomputed the routing.
+  The fix passed the EP16 test `739305` and the separate captured-tie regression `739452`, while `739471` reproduced the old behavior.
+  The four-run `moe`/`moe_act` comparison measured **10.53% lower mean-of-run-median update time** over **11–26** with `moe_act`, but peak PyTorch allocation rose from about **55.89 to 75.15 GiB**.
+  These scopes do not establish full-model numerical equivalence.
+- With ordinary all-to-all, BF16 job `741701` completed 60 updates on image `910bfcf9`.
+  An early native UCCL comparison still exceeded tolerance in **92** elementwise checks.
+  The separate upstream library suite `754226` passed once the run explicitly selected CXI, after earlier job `754192` omitted that selector.
+  The suite supported continuing UCCL investigation; it did not change the original numerical result.
+- Full KDA projection probes `740659` and `741650` failed the unfused accumulated-gradient check.
+  Job `745279` later passed the forward-only check.
+  AITER attention and the grouped forward selector passed their respective isolated numerical scopes, but the grouped backend and output-gate candidates did not pass their timing gates.
+  The SSSGLU trial `746139` passed the recorded numerical metrics but failed its compiler gate.
+  Full-model accumulation fusion `740276` stalled before the first update and produced no trace for attribution.
+
 ## Swiss-AI Chonk alignment and native FNUZ qualification
 
 The [resident preparation](chonk-swissai-resident-preparation-i910bfcf936d3/experiment.toml) pins image 910 and e242 with the corrected GH200 Chonk benchmark workload.
@@ -728,6 +753,8 @@ The corrected first repetition, job `789768`, left `TORCH_LOGS` unset and verifi
 The user cancelled it after update 26, having recorded the full 11–26 window: **1,670.85 tokens/s/GPU**, mean 156.89 s/update, median 156.86 s, and range 155.53–158.31 s.
 All 16 window samples were retained; updates 45–60 and a second repetition were not measured, and the 60-update validator did not run.
 
+#### Stock unbatched pipeline P2P
+
 The [stock unbatched P2P screen](chonk-vpp2-fc2pad-unbatched-m804dfd1abd3c-i910bfcf936d3/experiment.toml) targeted update 26 on the same workload, warm generation, and ordered host placement without `--no-overlap-p2p-communication`.
 That selects individual sends and receives and enables pipeline overlap; it does not isolate batching.
 Job `790184` completed seven finite, unskipped updates before Slurm reported two OOM kills and marked tasks 44–47 on `nid002964` out of memory.
@@ -1010,6 +1037,61 @@ The largest absolute errors across these fixtures were **7.63e-6** against the t
 The [alias receipt](../artifacts/primus268-qualification/runs/chonk-lm-head-fp32-wgrad-alias-primus268/20261215T153336Z-a415d4ef/output/0/wgrad-alias-checks.json) records the final BF16 casts and all per-candidate checks.
 This was a correctness probe, not a performance or peak-memory result.
 
+The approved [tile and full-head benchmark](chonk-lm-head-fp32-wgrad-benchmark-primus268/experiment.toml) started as step `807222.8`.
+It screens the 16 qualified tile IDs before comparing both full heads with saved CE statistics enabled and the pinned TunableOp inputs.
+The [frozen review](../artifacts/primus268-qualification/runs/chonk-lm-head-fp32-wgrad-benchmark-primus268/20261215T154857Z-00432895/review.json) records the benchmark-only change, inputs, and receipt paths.
+
+Step `807222.8` completed in **84 s** with `0:0`, a passing rank-zero result, and completed cleanup.
+The [benchmark receipt](../artifacts/primus268-qualification/runs/chonk-lm-head-fp32-wgrad-benchmark-primus268/20261215T154857Z-00432895/output/wgrad-head-benchmark.json) and its journal retain all **128 tile** and **24 full-head** timing samples.
+The tile screen selected hipBLASLt `95991` at 8,192 vocabulary rows (**4.72%** lower paired median GPU time, **3/4** wins) and `96167` for the 3,456-row tail (**8.73%**, **4/4** wins).
+These tile results measured batches of eight calls and do not predict full-head savings.
+
+| Whole-head metric | GEMM + add | In-place FP32 GEMM | Paired median time reduction | Faster pairs |
+|---|---:|---:|---:|---:|
+| GPU event median | 196.000 ms | 193.885 ms | 0.80% | 11/12 |
+| Synchronized wall median | 196.037 ms | 193.918 ms | 0.80% | 11/12 |
+
+The loss and input gradient were bitwise equal; weight-gradient relative L2 error was **0.001187** against the existing BF16-partial path and passed the frozen limit.
+Both arms had the same **4,362,207,232-byte (4.063 GiB)** incremental Torch peak, the same reservation and HIP free-memory endpoints, and no new compiled graphs during measurement.
+The selected algorithms reported zero workspace; the HIP endpoints do not measure a native transient peak.
+The benchmark passed, but the candidate did not meet the predeclared **3%** whole-head advance gate.
+Keep the existing wgrad path as the default; the component result alone did not justify Megatron integration or a 16-node timing screen.
+
+The user requested a separate full-layout screen of the fused path despite the component timing gate.
+The [direct hipBLASLt CSV](inputs/gemm-tuning/807222.8/lm-head-wgrad-hipblaslt.csv) pins **`95991`** and **`96167`** from `807222.8` without editing the two `777797` CSVs.
+Only the fused recipes stage the third CSV and enable the direct path.
+The clean, pushed Megatron worktree `experiment/amd-chonk-head-fused-wgrad` pins `febe20685c79` over helper commit `9669f4f75c7d`, both signed on the saved-CE base `da176f7e69db`.
+The signer, sole parents, tree, reviewed blobs and source archive were verified before freezing the seed.
+The [16-node seed](chonk-vpp2-ep24-fused-wgrad-seed-primus268/experiment.toml) requests four finite updates and publishes the native helper alongside compatible Triton objects.
+The [16-node timing recipe](chonk-vpp2-ep24-fused-wgrad-warm26-primus268/experiment.toml) requests 26 updates and reports 11–26 only.
+It requires the exact generation, payload and helper hashes; the job must restore the helper, not rebuild it.
+Both recipes preserve the saved-CE workload, including both decoder replays.
+The approved [frozen seed launch](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-fused-wgrad-seed-primus268/20261215T170749Z-8f6fce32/review.json) started as `808000` at 17:11:13 UTC on all 16 pinned nodes.
+Job `808000` completed at 17:38:14 UTC in **27 min 01 s**, with four finite, unskipped updates, 64 passing ranks and cleanup on all 16 nodes.
+All 16 head ranks logged the two pinned algorithms and zero workspace.
+Updates 3–4 gave **1,991.88 tokens/s/GPU** across the two samples, versus **1,989.19** for the earlier saved-CE cold seed `807603`; neither seed measures steady-state throughput.
+The published generation `2a808ac41cb43630666e84e959c8a84c095d7e5a9887b6ef6223f4a32e65e49f` passed archive and object checks with **3,308 files**, including the native helper and the saved-CE gradient object.
+The approved [frozen warm launch](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-fused-wgrad-warm26-primus268/20261215T174116Z-11551e76/review.json) pins that generation and started as `808116` at 17:43:27 UTC on all 16 pinned nodes.
+Earlier run and cache identities are unchanged.
+
+##### Fused weight gradient: standalone warm result
+
+Job `808116` completed at 18:49:36 UTC in **1 h 6 min 09 s**, with all **26 finite, unskipped updates**, 64 passing ranks, and cleanup on all 16 nodes.
+The [timing checks](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-fused-wgrad-warm26-primus268/20261215T174116Z-11551e76/output/checks.json) verify warm hydration of all 3,308 files on every rank, identical restored helper bytes on all 16 nodes, and native hipBLASLt `95991` and `96167` with zero workspace on the 16 head ranks.
+The [final result](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-fused-wgrad-warm26-primus268/20261215T174116Z-11551e76/result.json) records read-only warm reuse, no publication, and full cleanup.
+The run kept the `807665` argv, image, environment, and placement; it used the new source, direct tuning table and compatible generation.
+
+| Window | Aggregate tokens/s/GPU | Mean s/update | Median s/update | Min–max s/update |
+|---|---:|---:|---:|---:|
+| 11–26 | **2,037.39** | 128.667 | 128.425 | 128.195–131.715 |
+
+All 16 samples count, including update 11 at **1,990.24 tokens/s/GPU**.
+This is the highest verified standalone MI300A result in the ledger, **0.31%** above `807665` (**2,031.07**) over the same window.
+No fresh matched control or repeat was run; this does not establish a repeatable gain, lower full-model peak memory, image parity, or a default change.
+The [best observed Megatron tip](https://github.com/boeschf/Megatron-LM-MoE/commit/febe20685c799f38a82fe4487962366f51282f02) was `febe20685c79`; its tree diff from the SwissAI base `c56351143a8e` is **30 files, 3,786 insertions, and 8 deletions**, including tests.
+
+##### Decoder replay rollback tests
+
 The direct decoder replay screens use the same 16-node PP4/VPP2, 24-SM warm timing setup as `806167` and differ from it by one flag removal each.
 The [FC1-off recipe](chonk-vpp2-ep24-fc1-off-warm26-primus268/experiment.toml) retains local post-combine replay.
 The [post-combine-off recipe](chonk-vpp2-ep24-post-combine-off-warm26-primus268/experiment.toml) retains FC1 replay.
@@ -1023,6 +1105,8 @@ The [rank log](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-post-co
 The [launcher log](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-post-combine-off-warm26-primus268/20261215T124303Z-6a5f4f8c/output/launcher.log) records two OOM kills in step `807511.0` and an out-of-memory exit on `nid002924` (PP0, ranks 8–11) before update 2 completed.
 The job failed after 13 minutes 25 seconds and did not reach the 11–26 timing window.
 Keep both replays enabled at this layout and memory budget; neither rollback produced a steady-state throughput result.
+
+##### Saved cross-entropy statistics: component test and seed
 
 The [saved-CE-statistics benchmark](chonk-lm-head-ce-stats-benchmark-primus268/experiment.toml) compares stock loss replay with the saved-row-statistics path from signed Megatron `da176f7e69db` on one MI300A.
 Both arms use the full Chonk head shape, the 512-token chunk, and the same load-only TunableOp entries.
@@ -1065,7 +1149,7 @@ It did not perform checkpoint I/O or use a cold fallback.
 |---|---:|---:|---:|---:|
 | 11–26 | **2,031.07** | 129.067 | 129.094 | 128.817–129.315 |
 
-This is the highest verified standalone MI300A Chonk result in the ledger.
+This was the highest verified standalone MI300A Chonk result before `808116`.
 The earlier matched SM-count arm `806167` recorded **1,913.94** over the same window.
 No replay-on control was run for `807665`; the two rates do not isolate the saved-statistics change or establish repeatability.
 The result does not resolve image parity, qualify restart, or justify a production default change.

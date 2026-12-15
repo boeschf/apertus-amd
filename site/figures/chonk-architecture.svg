@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 360 444" role="img" aria-labelledby="title desc">
+  <title id="title">Apertus-2 Chonk forward path</title>
+  <desc id="desc">Token IDs enter an embedding and 42 decoder blocks, then a final RMSNorm and an untied output head. The AMD timing runs compute full-vocabulary cross-entropy in chunks of 512 tokens.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M0 0 10 5 0 10Z" fill="#005e57"/>
+    </marker>
+    <style>
+      text { font-family: system-ui, sans-serif; fill: #152639; }
+      .eyebrow { font-size: 14px; font-weight: 700; letter-spacing: 1px; fill: #005e57; }
+      .label { font-size: 18px; font-weight: 700; }
+      .detail { font-size: 15px; fill: #344d60; }
+      .panel { fill: #fff; stroke: #c9d6df; }
+      .accent { fill: #edf7f3; stroke: #7ba99b; }
+      .arrow { stroke: #005e57; stroke-width: 2; marker-end: url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="1" y="1" width="358" height="442" rx="16" fill="#f4f7fa" stroke="#c9d6df"/>
+  <text class="eyebrow" x="20" y="29">APERTUS-2 · CHONK</text>
+  <text class="eyebrow" x="340" y="29" text-anchor="end">FORWARD PATH</text>
+
+  <rect class="panel" x="16" y="44" width="328" height="64" rx="10"/>
+  <text class="label" x="30" y="69">Token IDs → embedding</text>
+  <text class="detail" x="30" y="92">Sequence 4,096 · hidden width 3,584</text>
+  <path class="arrow" d="M180 110v15"/>
+
+  <rect class="accent" x="16" y="130" width="328" height="150" rx="10"/>
+  <text class="label" x="30" y="157">42 decoder blocks</text>
+  <rect class="panel" x="30" y="169" width="139" height="58" rx="8"/>
+  <text class="label" x="40" y="193">Attention</text>
+  <text class="detail" x="40" y="215">31 KDA · 11 GQA</text>
+  <rect class="panel" x="179" y="169" width="151" height="58" rx="8"/>
+  <text class="label" x="189" y="193">Feed-forward</text>
+  <text class="detail" x="189" y="215">3 dense · 39 MoE</text>
+  <text class="detail" x="30" y="249">MoE: top 8 of 256 routed experts</text>
+  <text class="detail" x="30" y="268">plus one shared expert</text>
+  <path class="arrow" d="M180 282v15"/>
+
+  <rect class="panel" x="16" y="302" width="328" height="84" rx="10"/>
+  <text class="label" x="30" y="327">Final RMSNorm →</text>
+  <text class="label" x="30" y="350">untied language-model head</text>
+  <text class="detail" x="30" y="373">200,064 padded vocabulary entries</text>
+  <path class="arrow" d="M180 388v15"/>
+
+  <rect class="panel" x="16" y="408" width="328" height="28" rx="10"/>
+  <text class="label" x="30" y="429">Cross-entropy</text>
+  <text class="detail" x="330" y="429" text-anchor="end">512-token chunks</text>
+</svg>

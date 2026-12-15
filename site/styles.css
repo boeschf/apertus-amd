@@ -56,6 +56,17 @@ main :is(h2, h3, section)[id] {
   color: var(--story-accent);
 }
 
+.chonk-overview {
+  max-width: 26rem;
+  margin: 1.25rem auto;
+}
+
+.chonk-overview img {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
 .snapshot {
   margin-block: 1.5rem 1rem;
   padding: clamp(1rem, 3vw, 1.65rem);

@@ -96,7 +96,25 @@ FC2_PRIMUS_EP24_FLAGS = ("--moe-deepep-num-sms", "24")
 CE_STATS_FLAG = "--lm-head-ce-save-stats"
 CE_STATS_SEED = "chonk-vpp2-ep24-ce-stats-seed-primus268"
 CE_STATS_TIMING = "chonk-vpp2-ep24-ce-stats-warm26-primus268"
-CE_STATS_PROFILES = (CE_STATS_SEED, CE_STATS_TIMING)
+WGRAD_SEED = "chonk-vpp2-ep24-fused-wgrad-seed-primus268"
+WGRAD_TIMING = "chonk-vpp2-ep24-fused-wgrad-warm26-primus268"
+WGRAD_PROFILES = (WGRAD_SEED, WGRAD_TIMING)
+CE_STATS_SEEDS = (CE_STATS_SEED, WGRAD_SEED)
+CE_STATS_PROFILES = (CE_STATS_SEED, CE_STATS_TIMING, *WGRAD_PROFILES)
+WGRAD_SOURCE_PIN = (
+    "febe20685c799f38a82fe4487962366f51282f02",
+    "92026297d7cf9443cd64dbc2fd90473177d7c810",
+    "3fef017eba9a1a531977491cfc938b9ff1ea6a750653f23533cc53700a4fbe84",
+    "7817d3886aeb8ba33735873320cd90357fe59d78fb05e5b137b87262699733b2",
+)
+# Seed 808000: generation, payload SHA-256, and selected native helper SHA-256.
+WGRAD_WARM_PIN = (
+    "2a808ac41cb43630666e84e959c8a84c095d7e5a9887b6ef6223f4a32e65e49f",
+    "1aa5e93a264af82f493110109890cea4a8ae54f0488996be916b53d89bdc0887",
+    "4e8063b0b29dc888b6adf71558083746e25eea90e6e87cc4c14474f1653fc499",
+)
+WGRAD_TABLE_SHA = "fe109d9ec1f6c990d398930cf8b222812978156b1647d6d5153078a5f4f50fcd"
+WGRAD_PREPARE = ["python3", "megatron/core/models/gpt/lm_head_wgrad_hipblaslt.py", "--build"]
 CE_STATS_SOURCE = "da176f7e69dbe85f3c8da92a352aa7e619521e71"
 CE_STATS_SNAPSHOT = (
     "6cba4c017c269a069f402f5ffffa797c9e53687e",
@@ -128,9 +146,9 @@ FC2_SIGNED_SNAPSHOT = (
     "3678a14723412b26d9df2c2af063c55c36599d29665163fffa5e39c8ef8b580a",
     "6035039866598c759d46089d97b368d2b270944a388b7f890c771c0f4a139b6a",
 )
-FC2_COLD_SCREENS = (*FC2_STREAM_WAIT_PROFILES, FC2_IMAGE_PARITY, FC2_PRIMUS_SEED, CE_STATS_SEED)
+FC2_COLD_SCREENS = (*FC2_STREAM_WAIT_PROFILES, FC2_IMAGE_PARITY, FC2_PRIMUS_SEED, *CE_STATS_SEEDS)
 PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES,
-                        *(p for p in FC2_QUIET_PROFILES if p not in (FC2_PRIMUS_STAGE_EP, CE_STATS_SEED)))
+                        *(p for p in FC2_QUIET_PROFILES if p not in (FC2_PRIMUS_STAGE_EP, *CE_STATS_SEEDS)))
 EAGER_ROCPROF = "chonk-pp-balance-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 BATCHED_P2P_ROCPROF = "chonk-pp-balance-batched-p2p-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 VPP4_FIT = "chonk-vpp4-batched-p2p-fit-m0aa4b4f0546b-i910bfcf936d3"
@@ -4468,7 +4486,7 @@ def fc2_quiet_performance_profile(frozen):
     stream_wait = name in FC2_STREAM_WAIT_PROFILES
     image_parity = name == FC2_IMAGE_PARITY
     primus = name in FC2_PRIMUS_PROFILES
-    seed = name in (FC2_PRIMUS_SEED, CE_STATS_SEED)
+    seed = name in (FC2_PRIMUS_SEED, *CE_STATS_SEEDS)
     cold = stream_wait or image_parity or seed
     args = frozen["args"].copy()
     if name in CE_STATS_PROFILES:
@@ -4501,7 +4519,7 @@ def fc2_quiet_performance_profile(frozen):
         # Recover the control's argv exactly, including option order.
         args[args.index("--train-iters") + 1] = str(EAGER_PERFORMANCE_STEPS)
         args.append(BATCHED_P2P_FLAG)
-    if cold and name != CE_STATS_SEED:
+    if cold and name not in CE_STATS_SEEDS:
         count = args.count(FC2_STREAM_WAIT_FLAG)
         permitted = (0,) if image_parity or seed else (1,) if name == FC2_STREAM_WAIT else (0, 1)
         if (count not in permitted
@@ -4539,6 +4557,18 @@ def fc2_quiet_performance_profile(frozen):
         if (not re.fullmatch(r"[a-f0-9]{64}", expected_generation or "")
                 or expected_generation == FC2_PRIMUS_GENERATION):
             raise ValueError("CE timing requires an exact new-source cache generation")
+    prepare = [["make", "-C", "megatron/core/datasets"]]
+    execution_inputs = experiment_inputs.identity(frozen)
+    if name in WGRAD_PROFILES:
+        if WGRAD_SOURCE_PIN is None or (name == WGRAD_TIMING and WGRAD_WARM_PIN is None):
+            raise ValueError("fused wgrad requires the signed source and, for timing, the verified seed pins")
+        commit, *pinned_snapshot = WGRAD_SOURCE_PIN
+        snapshots = (tuple(pinned_snapshot),)
+        if not seed:
+            expected_generation = WGRAD_WARM_PIN[0]
+        if execution_inputs["gemm_tuning"].pop(experiment_inputs.WGRAD_TABLE, None) != WGRAD_TABLE_SHA:
+            raise ValueError("unexpected fused LM-head wgrad table")
+        prepare.append(WGRAD_PREPARE)
     if (frozen["resources"] != resources or frozen["launch"] != {"submit": True, "job_id": None}
             or frozen["procedure"] != procedure
             or frozen["cache"].get("mode") != ("cold" if cold else "warm")
@@ -4548,11 +4578,11 @@ def fc2_quiet_performance_profile(frozen):
             or frozen["image"]["sha256"] not in images or not frozen.get("registry_image_path")
             or frozen["scratch_root"] != "/dev/shm/apertus-amd"
             or frozen["entrypoint"] != "pretrain_gpt.py"
-            or frozen["prepare"] != [["make", "-C", "megatron/core/datasets"]]
+             or frozen["prepare"] != prepare
             or {"legacy_cache_inputs_sha256", "execution_environment"} & frozen.keys()
               or digest(args) not in args_digests
              or digest(frozen["environment"]) != FC2_QUIET_ENV
-            or experiment_inputs.identity_digest(frozen) != FC2_QUIET_EXECUTION_PIN):
+             or digest(execution_inputs) != FC2_QUIET_EXECUTION_PIN):
         raise ValueError("unexpected quiet FC2 performance inputs")
     return True
 
@@ -6415,6 +6445,30 @@ def performance_windows(rows, *, early_only=False):
     return result
 
 
+def fused_wgrad_bridges(output, warm):
+    """Check the per-node helper and require seed bytes to be restored in timing."""
+    expected = "Restored" if warm else "Built"
+    hashes = {}
+    for node in range(WORLD // 4):
+        text = (output / f"prepare-{node}-1.log").read_text(errors="replace")
+        rows = re.findall(rf"(?m)^{expected} LM-head hipBLASLt bridge ([a-f0-9]{{64}})$", text)
+        if len(rows) != 1 or (warm and rows[0] != WGRAD_WARM_PIN[2]):
+            raise ValueError(f"missing approved {expected.lower()} fused wgrad bridge on node {node}")
+        hashes[node] = rows[0]
+    return hashes
+
+
+def verify_fused_wgrad_log(text, rank, bridges):
+    """Require both exact IDs on every head rank, and nowhere else."""
+    rows = re.findall(r"(?m)^LM_HEAD_FP32_WGRAD .*$", text)
+    expected = []
+    if rank >= 3 * WORLD // 4:
+        expected.append("LM_HEAD_FP32_WGRAD full=95991 tail=96167 workspace=0 "
+                        f"table={WGRAD_TABLE_SHA} bridge={bridges[rank // 4]}")
+    if rows != expected:
+        raise ValueError(f"fused wgrad did not match its pinned algorithms and bridge on rank {rank}")
+
+
 def check_timing_screen(run):
     """Verify update evidence and any requested portable cache hydration."""
     output = run / "output"
@@ -6434,6 +6488,10 @@ def check_timing_screen(run):
     performance = frozen["experiment"] in PERFORMANCE_PROFILES
     if image_parity:
         scope = "four-update stock-batched image qualification arm; offline pair comparison required"
+    elif frozen["experiment"] == WGRAD_SEED:
+        scope = "four-update fused-wgrad cache seed; not throughput"
+    elif frozen["experiment"] == WGRAD_TIMING:
+        scope = "standalone warm 26-update fused-wgrad screen; not a matched speedup"
     elif frozen["experiment"] in (FC2_PRIMUS_SEED, CE_STATS_SEED):
         scope = "four-update cold Primus 26.8 cache seed; not throughput"
     elif frozen["experiment"] == CE_STATS_TIMING:
@@ -6546,6 +6604,8 @@ def check_timing_screen(run):
             if any(not (output / f"buddyinfo-{rank}.txt").stat().st_size for rank in range(0, WORLD, 4)):
                 raise ValueError("missing node startup telemetry")
         hydrated = []
+        wgrad_bridges = (fused_wgrad_bridges(output, bool(generation))
+                         if frozen["experiment"] in WGRAD_PROFILES else None)
         for rank in range(WORLD):
             receipt = json.loads((output / f"timing-screen-rank-{rank}.json").read_text())
             imports = json.loads((output / f"imports-{rank}.json").read_text())
@@ -6566,6 +6626,8 @@ def check_timing_screen(run):
                                         "inputs": experiment_inputs.identity(frozen)}):
                     raise ValueError(f"rank {rank} execution inputs differ from frozen inputs")
             text = (output / f"rank-{rank}.log").read_text(errors="replace")
+            if wgrad_bridges is not None:
+                verify_fused_wgrad_log(text, rank, wgrad_bridges)
             verify_ck_rank(receipt["ck"], text, rank, handoffs[rank // 4])
             if parity:
                 p2p_parity_rank(output, rank, policy, hosts, image)
@@ -6593,8 +6655,9 @@ def check_timing_screen(run):
             if generation:
                 row = json.loads((output / f"cache-hydration-rank-{rank}.json").read_text())
                 if (row.pop("rank") != rank or row["generation"] != generation
-                        or (primus_perf and frozen["experiment"] not in CE_STATS_PROFILES
-                            and row["sha256"] != FC2_PRIMUS_PAYLOAD)
+                         or (primus_perf and frozen["experiment"] not in CE_STATS_PROFILES
+                             and row["sha256"] != FC2_PRIMUS_PAYLOAD)
+                         or (frozen["experiment"] == WGRAD_TIMING and row["sha256"] != WGRAD_WARM_PIN[1])
                         or (not primus_perf and (performance or frozen["experiment"] in (UPDATE2_EAGER, *WARM_LAYOUT_PROFILES))
                             and row["sha256"] != (FC2_QUIET_PAYLOAD if quiet_fc2
                                                   else FC2_PAD_PAYLOAD if frozen["experiment"] in FC2_PAD_PROFILES
@@ -6606,6 +6669,10 @@ def check_timing_screen(run):
             if any(row != hydrated[0] for row in hydrated):
                 raise ValueError("ranks hydrated different cache payloads")
             result["cache_hydration"] = dict(hydrated[0], ranks=len(hydrated))
+        if wgrad_bridges is not None:
+            result["fused_wgrad"] = dict(full=95991, tail=96167, workspace_bytes=0,
+                                        ranks=WORLD // 4, table_sha256=WGRAD_TABLE_SHA,
+                                        bridge_by_node=wgrad_bridges, restored=bool(generation))
         rows = timing_screen_samples(text, steps)  # Megatron logs iterations on the last rank.
         if performance:
             result["performance_windows"] = performance_windows(rows, early_only=unbatched or forced)

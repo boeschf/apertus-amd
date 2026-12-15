@@ -68,6 +68,12 @@ The extension follows timing drift in the initial 26-update run; apply the same 
 
 ### Best standalone warm screen on MI300A (2026-12-15)
 
+Job `808116` measured **2,037.39 tokens/s/GPU** at **128.667 s/update** over updates **11–26** on 16 nodes / 64 MI300As.
+It used the [fused FP32 weight-gradient recipe](chonk-vpp2-ep24-fused-wgrad-warm26-primus268/experiment.toml) with saved cross-entropy statistics and the same workload and placement as `807665`.
+All 26 updates were finite and unskipped, and the timing window retains all samples.
+See the [verified result](EXPERIMENTS.md#fused-weight-gradient-standalone-warm-result) for source, cache, and helper evidence.
+The **0.31%** higher rate is a standalone difference, not a matched or repeatable gain.
+
 Job `807665` measured **2,031.07 tokens/s/GPU** at **129.067 s/update** over updates **11–26** on 16 nodes / 64 MI300As.
 It used the [saved-cross-entropy recipe](chonk-vpp2-ep24-ce-stats-warm26-primus268/experiment.toml), PP4/VPP2 `10/10/12/10`, EP16, 24 EP SMs, default chunks, and both decoder replays.
 All 26 updates were finite and unskipped.

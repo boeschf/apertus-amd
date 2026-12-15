@@ -11,8 +11,9 @@ Do not treat it as a matched image speedup or a resolution of the failed image p
 Use fixed-seed **forced-balanced routing** by default in Chonk performance benchmarks; non-forced routing is an explicitly justified exception, not another arm of an optimization comparison.
 `801165` remains historical normal-routing context, not a matched control for the forced-balanced series.
 
-The [best standalone forced-balanced screen](EXPERIMENTS.md#saved-cross-entropy-statistics-standalone-warm-result), `807665`, used saved CE statistics on `da176f7e69db` and measured **2,031.07 tokens/s/GPU** over **11–26** on 64 MI300As.
-It does not replace `806167` in the matched 20-vs-24-SM comparison or resolve image parity.
+The [highest standalone forced-balanced screen](EXPERIMENTS.md#fused-weight-gradient-standalone-warm-result), `808116`, used saved CE statistics and fused FP32 wgrad on `febe20685c79` and measured **2,037.39 tokens/s/GPU** over **11–26** on 64 MI300As.
+The prior saved-CE result `807665` measured **2,031.07**; the **0.31%** difference between these standalone runs does not establish a repeatable speedup.
+Neither result replaces `806167` in the matched 20-vs-24-SM comparison or resolves image parity.
 
 Hold stock blocking batched PP, eager RCCL, `NCCL_P2P_DISABLE=0`, CXI, EP/grad-reduce overlap, delayed wgrad, and the current lifetime protections fixed except for the single change under test.
 Preserve native E4M3FNUZ in the six expert GEMMs and forward dispatch, BF16 resident weights and reverse communication, and FP32 main gradients, expert wgrad, and router-probability gradients.
@@ -26,7 +27,7 @@ Keep profiling separate from uninstrumented throughput, and retain every sample 
 | 2 | **Pipeline stage and virtual-chunk balance** | `10/10/12/10` won the [matched layout screen](#2-pipeline-stage-and-virtual-chunk-balance). PP3 still had the longest median host call in the bounded profile. No generic layout sweep or VPP4 rerun. |
 | 3 | **UCCL EP dispatch/combine** | [Component screens](#3-uccl-ep-tuning-knobs) found no chunk winner; the matched training screen measured **+2.14%** at 24 SMs. PP3's forward notification kernel usually starts near host submission but accumulates **0.864 s** of GPU activity per sampled window. Cached backward dispatch also has local queue delay. The capture cannot split remote readiness from in-kernel protocol progress. |
 | 4 | **Async pipeline P2P** | Old variants parked: async batching failed training parity, stock unbatched overlap slowed the partial window and OOMed, and stream-wait-only OOMed before parity finished. Review a new design with producer/consumer ordering, storage lifetime, and final drain; consider directional communicators independently only when the trace justifies them. |
-| 5 | **LM head and cross-entropy** | Keep 512-token chunking (isolated incremental peak **9.24→4.06 GiB**) and dgrad `76348`. In the [offline wgrad breakdown](EXPERIMENTS.md#offline-lm-head-weight-gradient-breakdown), separate FP32 adds measured **288.119 ms** versus **276.379 ms** for tile GEMMs per PP3 window. [Test direct FP32 accumulation](#fused-lm-head-weight-gradient-plan) without a BF16 temporary. |
+| 5 | **LM head and cross-entropy** | Keep 512-token chunking (isolated incremental peak **9.24→4.06 GiB**) and dgrad `76348`. The [direct FP32 accumulation screen](#fused-lm-head-weight-gradient-plan) won **11/12** whole-head pairs with unchanged peak memory, but its **0.80%** paired median reduction missed the **3%** gate. Keep the existing wgrad path. |
 | 6 | **Less recomputation** | Marked replay outside the head used **0.710 s** per sampled PP3 window, including **0.221 s** for the FC1 replay GEMM and **0.072 s** for local post-combine replay. These two rollback arms need no source change; check each separately before spending full-layout memory. See the [replay test plan](#replay-test-plan). |
 | 7 | **Exact-shape GEMMs** | Keep the bitwise-checked FC2 `1920→2048` padding. The three FC2 GEMM families each occupy **0.104–0.132 s** per sampled PP3 window. Inspect the measured head/dense path before reopening expert-kernel tuning. |
 | 8 | **KDA and global attention** | Attribute short-convolution backward, recurrence, and packing separately. Consider convolution-copy removal or internal `11036→11040` stride padding without changing model/checkpoint shapes. Treat head-dim-128 Q/K norm as its own experiment, and require an actual kernel change for global attention. |
@@ -44,9 +45,9 @@ The [warm one-MI300A benchmark](EXPERIMENTS.md#bounded-ep-lm-head-and-replay-att
 Stream-K was slower in all 12 pairs even though both passed the FP32 reference and Torch allocator checks.
 Keep `76348` and do not schedule a training screen for `84216`.
 The offline wgrad reduction found a median **51.17%** of the GEMM-plus-add activity in the add, with little gap between tile dispatches in typical windows.
-Prioritize direct FP32 accumulation over a launch-count-only tile sweep.
-Keep the same FP32 accumulator, final BF16 gradient cast, and original autograd/DDP return path.
-Dropping the BF16 partial round trip changes the arithmetic, so use an independent reference rather than requiring the old weight gradient bit for bit.
+The direct FP32 accumulation test kept the same FP32 accumulator, final BF16 gradient cast, and original autograd return path.
+Dropping the BF16 partial round trip changes the arithmetic, so the probe used an independent reference rather than requiring the old weight gradient bit for bit.
+The whole-head result does not support advancing this candidate.
 No recorded head GPU work overlapped EP in these windows.
 Keep chunk size, FC2 padding, replay, and the EP runtime fixed.
 Keep standalone RMSNorm parked.
@@ -83,14 +84,21 @@ Do not enable global gradient-accumulation fusion.
 3. **Time the survivor with saved CE statistics on both paths.**
    Measure paired GEMM-plus-add versus direct accumulation at the two exact shapes; keep only the strongest verified choice for each shape.
    Compare full head forward plus backward on one MI300A with warm caches, 12 counterbalanced pairs, GPU events, synchronized wall time, and every sample retained.
-   Proposed advance gate: at least **3% lower paired median whole-head time**, at least **10 of 12** wins, and no peak-memory regression or numerical failure.
-   Pin the winning IDs and workspace contract to the verified image and path; do not edit the existing TE or Torch tuning tables.
-4. **Integrate and screen only a component winner.**
+   Advance gate: at least **3% lower paired median whole-head time**, at least **10 of 12** wins, and no peak-memory regression or numerical failure.
+   **Result:** Step `807222.8` selected `95991` and `96167` for the full tile and tail, then measured **196.000 vs. 193.885 ms** for the full head.
+   The paired median reduction was **0.80%** with **11/12** wins, passing numerics, and unchanged Torch peak allocation.
+   Do not pin new IDs or edit the existing TE or Torch tuning tables on this result.
+4. **Keep the default; prepare the explicitly requested full-layout screen.**
+   The tested pair missed the full-head time gate, so it does not become the default.
+   The user requested a standalone 16-node run regardless.
+   Keep `95991` and `96167` in a separate load-only CSV for this opt-in path only.
    Prepare one opt-in change in a dedicated worktree on `da176f7e69db`; the user stages, signs, commits, and pushes it.
    Any training screen needs the new committed source's compatible warm cache and separate exact launch approval.
    Use the current PP4/VPP2 `10/10/12/10`, 24 EP SMs, default chunks, and the same 16 pinned nodes; retain both decoder replays and all native precision and transport settings.
    Use ordinary logs for the 26-update screen and report **11–26**; no fit arm, profiling, checkpoint I/O, publication, or cold fallback in timing.
    A claim about a training speedup would need a separately approved matched control with saved CE stats and the old wgrad path, not a CE replay-on arm.
+   **Result:** `808116` passed all 26 updates with the restored fused helper and reported **2,037.39 tokens/s/GPU** over **11–26**.
+   Keep the fused path opt-in; the standalone **0.31%** difference does not outweigh the component time gate or establish a default change.
 
 ## Replay test plan
 

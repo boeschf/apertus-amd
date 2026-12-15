@@ -1,0 +1,31 @@
+# Exact tile screen followed by a one-MI300A full-head benchmark; not training.
+nodes = 1
+mem_bind = "local"
+entrypoint = "tests/test_utils/python_scripts/qualify_chunked_lm_head.py"
+args = []
+
+[source]
+repository = "git@github.com:boeschf/Megatron-LM-MoE.git"
+commit = "da176f7e69dbe85f3c8da92a352aa7e619521e71"
+excluded_submodules = ["_research"]
+
+[image]
+store = "apertus-amd-images"
+sha256 = "c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868"
+
+[environment]
+OMP_NUM_THREADS = "4"
+MAX_JOBS = "4"
+TORCHINDUCTOR_COMPILE_THREADS = "4"
+TORCH_COMPILE_DISABLE = "0"
+TORCH_CPP_LOG_LEVEL = "WARNING"
+
+[gemm_tuning]
+mode = "load-only"
+tunableop = {path = "../inputs/gemm-tuning/777797/tunableop.csv", sha256 = "039ab16f0c22ed6162568d1cffbc74b43091f755839b3db9cb0b684fcfd2aa0a"}
+hipblaslt = {path = "../inputs/gemm-tuning/777797/hipblaslt.csv", sha256 = "4584f7ba09eff695a20ca113cbf194c5b43a1f30062eb113ecb1814b706fbb8b"}
+
+[procedure]
+kind = "probe"
+timeout = 420
+validation = "../validation/chonk_lm_head_fp32_wgrad_alias.py"
