@@ -21,19 +21,73 @@ Keep profiling separate from uninstrumented throughput, and retain every sample 
 |---|---|---|
 | 1 | **Width-3584 RMSNorm** | **Low priority as a standalone kernel.** [Historical attribution](#1-width-3584-rmsnorm) found a small general-kernel share on Primus-based image 910. Confirm it in the stage/EP profile rather than allocating a dedicated run. |
 | 2 | **Pipeline stage and virtual-chunk balance** | `10/10/12/10` won the [matched layout screen](#2-pipeline-stage-and-virtual-chunk-balance). PP3 still had the longest median host call in the bounded profile. No generic layout sweep or VPP4 rerun. |
-| 3 | **UCCL EP dispatch/combine** | [Component screens](#3-uccl-ep-tuning-knobs) found no chunk winner; the matched training screen measured **+2.14%** at 24 SMs. The 24-SM profile points to PP3 notification and progress, but does not distinguish peer readiness from time after submission. |
+| 3 | **UCCL EP dispatch/combine** | [Component screens](#3-uccl-ep-tuning-knobs) found no chunk winner; the matched training screen measured **+2.14%** at 24 SMs. PP3's forward notification kernel usually starts near host submission but accumulates **0.864 s** of GPU activity per sampled window. Cached backward dispatch also has local queue delay. The capture cannot split remote readiness from in-kernel protocol progress. |
 | 4 | **Async pipeline P2P** | Old variants parked: async batching failed training parity, stock unbatched overlap slowed the partial window and OOMed, and stream-wait-only OOMed before parity finished. Review a new design with producer/consumer ordering, storage lifetime, and final drain; consider directional communicators independently only when the trace justifies them. |
-| 5 | **LM head and cross-entropy** | Keep token chunking (isolated incremental peak **9.24→4.06 GiB**). Measure final-stage projection/replay and logits traffic; consider chunk-size or fused loss/backward changes without restoring the dense allocation. |
-| 6 | **Less recomputation** | Price FC1 replay, local post-combine projection/add replay, and KDA/QKV/shared-expert recomputes independently. Post-combine replay is local, not another EP exchange. Spend memory only where worst-rank and NUMA headroom support it. |
-| 7 | **Exact-shape GEMMs** | Keep the bitwise-checked FC2 `1920→2048` padding. Tune specific exposed dense/latent/head or ragged expert cases the current tables do not cover; don’t repeat the slower grouped-Triton selector or infer end-to-end gain from isolated kernels. |
+| 5 | **LM head and cross-entropy** | Keep token chunking (isolated incremental peak **9.24→4.06 GiB**). The operator profile measured **1.924 s** per sampled PP3 window, of which **1.506 s** is backward. Prefer an isolated backward-operator comparison that holds chunk size and memory behavior fixed. |
+| 6 | **Less recomputation** | Marked replay outside the head used **0.710 s** per sampled PP3 window, including **0.221 s** for the FC1 replay GEMM and **0.072 s** for local post-combine replay. These two rollback arms need no source change; check each separately before spending full-layout memory. See the [replay test plan](#replay-test-plan). |
+| 7 | **Exact-shape GEMMs** | Keep the bitwise-checked FC2 `1920→2048` padding. The three FC2 GEMM families each occupy **0.104–0.132 s** per sampled PP3 window. Inspect the measured head/dense path before reopening expert-kernel tuning. |
 | 8 | **KDA and global attention** | Attribute short-convolution backward, recurrence, and packing separately. Consider convolution-copy removal or internal `11036→11040` stride padding without changing model/checkpoint shapes. Treat head-dim-128 Q/K norm as its own experiment, and require an actual kernel change for global attention. |
 | 9 | **SSSGLU, routing, and permutation** | Preserve routing decisions and FP32 probability gradients. Resolve the earlier weighted SSSGLU compiler-specialization failure before timing. Keep the unproven output-gate fusion parked. |
 | 10 | **Optimizer, accumulation, and launches** | Measure `md_decoupling`/Muon, grad-reduce drain, and FP32 accumulation adds. Consider workspace reuse or batched same-shape updates before reopening fused accumulation. Consider partial graph capture only if traces expose CPU launch gaps in stable compute regions. |
 
-Current order: the [bounded stage/EP profile](EXPERIMENTS.md#bounded-stage-and-expert-parallel-profile) on `10/10/12/10` at 24 SMs points to PP3 EP notification and progress as the first lead.
-Before choosing a tuning change, use the [operator follow-up](EXPERIMENTS.md#bounded-ep-lm-head-and-replay-attribution) for EP dependencies, LM-head projection/loss/backward, and replay.
-Compare these with expert and dense compute, attention, KDA, and optimizer activity; keep standalone RMSNorm parked.
+The [operator follow-up](EXPERIMENTS.md#bounded-ep-lm-head-and-replay-attribution) on `10/10/12/10` at 24 SMs measures EP dependencies, LM-head projection/loss/backward, and replay.
+EP has the largest attributed GPU union on PP3, but the capture does not identify an EP parameter to change.
+Use the LM-head backward for the next isolated optimization comparison.
+Start with the **0.346 s** hidden-state input-gradient GEMM family and compare against its existing TunableOp choice, not an untuned default.
+Offline inspection of the pinned image's hipBLASLt 1.4.1 `gfx942` catalog found 309 experimental BF16 NN Stream-K entries with FP32 accumulation.
+Entry `84216` uses a `256×128` output tile and reduction depth 64, matching the baseline `76348` tile dimensions; the catalog marks `84216` as Stream-K mode 3 and `76348` as non-Stream-K.
+The [descriptor-only result](EXPERIMENTS.md#bounded-ep-lm-head-and-replay-attribution) from `807222.1` confirms runtime support for both IDs at `M=3584, N=512, K=200064` and `lda/ldb/ldc/ldd=3584/200064/3584/3584`, with **28 MiB** required workspace each against the **80 MiB** Torch cap.
+The [warm one-MI300A benchmark](EXPERIMENTS.md#bounded-ep-lm-head-and-replay-attribution) `807222.2` measured **1.9448 ms** for `76348` and **1.9613 ms** for `84216`.
+Stream-K was slower in all 12 pairs even though both passed the FP32 reference and Torch allocator checks.
+Keep `76348` and do not schedule a training screen for `84216`.
+No recorded head GPU work overlapped EP in these windows.
+Keep chunk size, FC2 padding, replay, and the EP runtime fixed.
+Keep standalone RMSNorm parked.
 Design review for **4** can proceed independently, but this backlog does not authorize a launch.
+
+## Replay test plan
+
+**Control:** Use the [24-SM warm reference](chonk-vpp2-uccl-ep24-warm26-primus268/experiment.toml) (`806167`), with both MoE replays enabled, `layernorm`, `linear_attn`, `qkv`, and `shared_experts` in the selective recompute list, and stock LM-head backward.
+Keep Primus 26.8, signed FLA, PP4/VPP2 `10/10/12/10`, EP16, default EP chunk tuples, fixed-seed forced-balanced routing, delayed wgrad, native FNUZ paths, FC2 padding, and stock blocking batched PP fixed.
+
+**Execution order, 2026-12-15:** Per user direction, take the first two flag-only arms straight to the full 16-node timing screen in step 4, without component GPU or fit runs first.
+The first screens use the recorded, same-configuration `806167` control; repeat a winning comparison with a fresh matched control before claiming a repeatable gain.
+An early stop is a failed or incomplete screen, not a throughput result.
+The separate decoder checks below remain available if a screen fails or before combining changes.
+
+**Result:** `807506` (FC1 off) and `807511` (post-combine off) each logged one finite warm-up update, then ran out of memory before update 2 completed.
+The launcher identified PP2 for FC1-off and PP0 for post-combine-off.
+Keep both replays enabled at the current layout and memory budget; neither arm reached the 11–26 timing window.
+
+1. **Do the cheap decoder checks first.**
+   Remove only `--moe-resident-fp8-fnuz-recompute-fc1` for the FC1 arm; remove only `--moe-recompute-post-combine` for the post-combine arm.
+   Use the same signed source for both; neither needs a Megatron patch.
+   Reuse the component fixtures at current shapes to check forward and backward parity, FP32 router-probability gradients on the expert path, and the delayed-wgrad count and order.
+   Measure extra retained bytes per live forward and incremental backward peak at several live-forward depths; verify the removed replay no longer runs.
+   The historical [FC1-off run `774713`](../artifacts/experiment-data/runs/chonk-native-fnuz-eager-performance-fc1-off-i910bfcf936d3/20261203T090745Z-a26ff769/output/slurm.log) was cancelled without a logged update.
+   The historical [post-combine-off run `774867`](../artifacts/experiment-data/runs/chonk-native-fnuz-eager-perf-post-combine-off-i910bfcf936d3/20261203T093357Z-9b79de96/output/rank-63.log) logged two finite, unskipped updates before cancellation.
+   Neither provides a steady-state result or a memory budget for the current layout.
+2. **Gate each decoder arm on whole-node memory before timing.**
+   Estimate extra live bytes by stage from the component measurements and the actual VPP2 schedule, not just one forward or the PP3 GPU trace.
+   Only plausible arms advance to a separate, brief matched 16-node diagnostic through pipeline fill, the first optimizer step, and update 2 or later.
+   Compare rank-level allocator peaks with worst-node `MemAvailable`, local NUMA pressure, and memory outside PyTorch; predeclare the safety margin before candidate runs.
+   Reject a variant that fails the margin or the finite-update, parity, or drain checks.
+   Audit `qkv`, `linear_attn`, `shared_experts`, and `layernorm` individually by replay activity and retained bytes, even if neither MoE rollback fits.
+   Advance only the best time-versus-memory list removals through the same gates, one at a time.
+3. **Prototype the loss change independently.**
+   Use the dedicated clean Megatron branch `experiment/amd-chonk-head-ce-replay` based on `07e5bd2a4001`, keeping stock as the default.
+   For opt-in TP1 loss, retain FP32 per-row statistics and the stable target derivative; do not retain logits or softmax across forward and backward.
+   Keep the 512-token chunk, BF16 rounding boundaries, projection replay, `76348` input-gradient choice, and tiled wgrad unchanged.
+   Check the forward/replayed BF16 logits, loss, logits gradient, and head input and weight gradients for ordinary, dominant-target, and zero or non-unit upstream gradients.
+   Then measure the full forward-plus-backward head and peak allocation on one MI300A so moving work into forward cannot look like a net win.
+   Review unstaged source changes before user signing; a candidate launch must use an approved frozen signed snapshot, not a dirty worktree.
+4. **Time only survivors.**
+   Compare each survivor against a fresh matched warm control on the same 16 hosts with exactly one change, 26 finite unskipped updates, and ordinary logs only; retain every sample and report **11–26**.
+   Keep diagnostics and timing separate and disallow cold fallback, cache publication, allocator caps, and checkpoint I/O in timing arms.
+   A small or inconsistent lead does not advance without a matched repeat.
+   Combine winners only after separate success and a new combined headroom and numerical check.
+
+Every outside-sandbox launch needs exact approval; queuing on occupied pinned hosts needs separate permission.
 
 ## 1. Width-3584 RMSNorm
 

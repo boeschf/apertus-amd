@@ -18,11 +18,56 @@ DENSE_GEMM = re.compile(r"(^Cijk_|xdl_gemm|gemm_dpp)")
 
 def union_ns(spans):
     """Count concurrent GPU intervals once, regardless of queue."""
-    end = duration = 0
-    for start, stop in sorted(spans):
-        duration += max(0, stop - max(end, start))
-        end = max(end, stop)
-    return duration
+    return sum(stop - start for start, stop in merge_spans(spans))
+
+
+def merge_spans(spans):
+    """Normalize possibly overlapping GPU intervals to one ordered list."""
+    merged = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = merged[-1][0], max(end, merged[-1][1])
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def overlap_ns(left, right):
+    """Measure simultaneous activity by intersecting two interval unions."""
+    left, right = merge_spans(left), merge_spans(right)
+    i = j = total = 0
+    while i < len(left) and j < len(right):
+        a, b = left[i]
+        c, d = right[j]
+        total += max(0, min(b, d) - max(a, c))
+        if b <= d:
+            i += 1
+        else:
+            j += 1
+    return total
+
+
+def head_gemm_role(operator, kernel, grid):
+    """Recognize the frozen 512-token head's hipBLASLt shapes, not generic GEMMs."""
+    if operator not in ("lm-head.forward", "lm-head.backward") or not DENSE_GEMM.search(kernel):
+        return None
+    if kernel.startswith("Cijk_Alik_Bljk_") and grid == (228864, 2, 1):
+        return "projection" if operator.endswith(".forward") else "logits-replay"
+    if operator.endswith(".backward"):
+        if kernel.startswith("Cijk_Ailk_Bljk_") and grid == (57344, 1, 1):
+            return "dgrad"
+        if kernel.startswith("Cijk_Ailk_Bjlk_") and grid in ((3584, 64, 1), (3584, 27, 1)):
+            return "wgrad-tile"
+    return "unresolved"
+
+
+def head_gemm_coverage(sequence):
+    """Check the recorded launch sequence against the signed chunked-head loops."""
+    roles = [role for _, role in sorted(sequence)]
+    expected_forward = ["projection"] * 16
+    # 200064 padded vocabulary entries split into 25 tiles of at most 8192.
+    expected_backward = (["logits-replay", "dgrad"] + ["wgrad-tile"] * 25) * 16
+    return roles in (expected_forward, expected_backward)
 
 
 def categories(operator, kernel):
@@ -32,6 +77,8 @@ def categories(operator, kernel):
         yield operator + ".auxiliary"
     elif operator:
         yield operator
+        if operator.startswith("expert.gemm."):
+            yield "expert.gemm.total"
     if operator.startswith("lm-head."):
         direction = operator.split(".")[1]
         yield f"lm-head.{direction}.inclusive"
@@ -50,6 +97,10 @@ def categories(operator, kernel):
         yield "named.dense-gemm"
         if operator in ("lm-head.forward", "lm-head.backward"):
             yield operator + ".named-gemm"
+        else:
+            yield "named.non-head-gemm"
+    if "fmha_bwd" in kernel.lower():
+        yield "named.attention-backward"
     if not operator:
         yield "unattributed"
 
@@ -103,12 +154,20 @@ def reduce_rank(db, rank):
     phases = sorted((lo, hi, u, p) for (u, p), (lo, hi) in windows.items())
     ends = [hi for _, hi, _, _ in phases]
     delays = defaultdict(list)
-    for start, end, kernel, stack in db.execute(
-        """SELECT K.start,K.end,S.display_name,E.parent_stack_id FROM rocpd_kernel_dispatch K
+    durations = defaultdict(list)
+    head_sequences = defaultdict(list)
+    ep_other = defaultdict(list)
+    for start, end, kernel, stack, gx, gy, gz in db.execute(
+        """SELECT K.start,K.end,S.display_name,E.parent_stack_id,K.grid_size_x,K.grid_size_y,K.grid_size_z
+        FROM rocpd_kernel_dispatch K
         JOIN rocpd_event E ON K.guid=E.guid AND K.event_id=E.id
         JOIN rocpd_info_kernel_symbol S ON K.guid=S.guid AND K.kernel_id=S.id
         WHERE K.start<? AND K.end>?""", (phases[-1][1], phases[0][0]),
     ):
+        record = operator_for(stack)
+        role = head_gemm_role(record[2], kernel, (gx, gy, gz)) if record else None
+        if role and stack in apis:
+            head_sequences[record[:3]].append((apis[stack][1], role))
         i = bisect_right(ends, start)
         if i == len(phases):
             continue
@@ -117,11 +176,15 @@ def reduce_rank(db, rank):
         if clipped[1] <= clipped[0]:
             continue
         key = update, phase
-        record = operator_for(stack)
         label = record[2] if record and record[0] == update else ""
         spans[key]["all"].append(clipped)
         counts[key]["all"] += 1
-        for category in categories(label, kernel):
+        dispatch_categories = list(categories(label, kernel))
+        if role and label:
+            dispatch_categories.append("lm-head.gemm." + role)
+        if "ep.kernel.total" not in dispatch_categories:
+            ep_other[key].append(clipped)
+        for category in dispatch_categories:
             spans[key][category].append(clipped)
             counts[key][category] += 1
         if label.endswith((".layout", ".buffer")) and label.startswith("ep.") and stack in apis:
@@ -130,6 +193,7 @@ def reduce_rank(db, rank):
                 slot = update, label, family[1]
                 # A kernel can start before its host launch call returns.
                 delays[slot].append(max(0, start - apis[stack][2]))
+                durations[slot].append(end - start)
 
     dependencies = defaultdict(list)
     first_records = defaultdict(list)
@@ -172,8 +236,22 @@ def reduce_rank(db, rank):
                    gpu_ms={k: union_ns(v) / 1e6 for k, v in sorted(spans[update, phase].items())},
                    kernel_counts=dict(counts[update, phase]))
         if phase == "steady":
+            key = update, phase
+            ep = spans[key]["ep.kernel.total"]
+            ep_ns = union_ns(ep)
+            row["ep_gpu_overlap"] = dict(
+                without_non_ep_ms=(ep_ns - overlap_ns(ep, ep_other[key])) / 1e6,
+                with_named_gemm_ms=overlap_ns(ep, spans[key]["named.dense-gemm"] + spans[key]["expert.gemm.total"]) / 1e6,
+                with_lm_head_ms=overlap_ns(ep, spans[key]["lm-head.total"]) / 1e6,
+            )
+            row["lm_head_gemm_sequences"] = {
+                f"{call}.{op}": dict(count=len(seq), matches_source=head_gemm_coverage(seq))
+                for (u, call, op), seq in head_sequences.items() if u == update
+            }
             row["ep_return_to_gpu_start"] = {f"{op}:{family}": quantiles(values)
                                              for (u, op, family), values in delays.items() if u == update}
+            row["ep_gpu_duration"] = {f"{op}:{family}": quantiles(values)
+                                      for (u, op, family), values in durations.items() if u == update}
             row["ep_events"] = {op: dict(stats, pair_record_after_wait_begin=quantiles(dependencies[u, op])
                                          if dependencies[u, op] else None)
                                 for (u, op), stats in event_counts.items() if u == update}

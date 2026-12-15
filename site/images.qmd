@@ -63,6 +63,7 @@ The OFI plugin pins are `a2a6d08ea982` for `1.20.0` and `ad3a3c25f3e8` for `1.23
 
 The AMD native-FP8 expert runs used TE’s grouped matrix multiplications with E4M3FNUZ.
 The GH200 FP8 reproduction used E4M3FN.
+The [per-stream workspace diagnostics](index.qmd#update-two) changed TE at runtime, not in the ROCm images.
 The Chonk recipes that pin the FLA override load `fla/ops/kda/chunk_bwd.py` from revision `6c70d55a71e7`, not the copy in the image.
 The override changes one module, not the installed package version.
 Private CK prewarming and AITER attention component checks are separate results.

@@ -185,8 +185,6 @@ def native_steps(value: dict, directory: Path, command: list[str], env: dict, la
 def run(value: dict, checkout: Path | None = None, *, prepare_only: bool = False) -> Path:
     """Freeze a run, optionally stopping before any scheduler invocation for review."""
     require_launchable(value)
-    if prepare_only and not value["launch"]["submit"]:
-        raise ValueError("prepare-only requires a batch plan")
     root = Path(value["data_root"])
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid.uuid4().hex[:8]
     directory = root / "runs" / value["experiment"] / run_id
@@ -259,7 +257,7 @@ def run(value: dict, checkout: Path | None = None, *, prepare_only: bool = False
             # the runtime-owned launch/result records, avoiding concurrent overwrite.
             write_json(directory / "submission.json", {"job_id": job_id, "response": reply})
             print(f"Submitted job {job_id}", file=sys.stderr)
-        else:
+        elif not prepare_only:
             launch(directory, value["launch"]["job_id"])
     except BaseException as error:
         intent = directory / "launch.json"

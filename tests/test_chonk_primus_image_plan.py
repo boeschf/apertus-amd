@@ -173,6 +173,23 @@ def test_ep24_recipe_uses_the_measured_winning_layout():
     assert all(baseline[k] == tuned[k] for k in baseline.keys() - {"args", "experiment", "validation"})
 
 
+@pytest.mark.parametrize("name", V["FC2_PRIMUS_REPLAY_OFF"])
+def test_replay_off_keeps_ep24_control_except_one_flag(name):
+    control = resolve_forced_arm(V["FC2_PRIMUS_EP24"])
+    candidate = resolve_forced_arm(name)
+    removed = V["FC2_PRIMUS_REPLAY_OFF"][name][0]
+    assert candidate["args"] == [arg for arg in control["args"] if arg != removed]
+    assert all(control[k] == candidate[k] for k in control.keys() - {"args", "experiment"})
+    assert runtime.compiler_cache_descriptor(candidate, "gfx942:sramecc+:xnack-") == (
+        runtime.compiler_cache_descriptor(control, "gfx942:sramecc+:xnack-")
+    )
+    assert name in V["PERFORMANCE_PROFILES"] and name not in V["CALL_TIMER_PROFILES"]
+    for other_args in (control["args"], [arg for arg in candidate["args"]
+                                        if arg not in (V["REPLAY_FLAG"], V["POST_COMBINE_FLAG"])]):
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](dict(candidate, args=other_args))
+
+
 def test_stage_ep_profile_pins_winning_layout_and_24_sms():
     name = V["FC2_PRIMUS_STAGE_EP"]
     profile = resolve(ROOT / "experiments" / name, site=ROOT / "config.toml", submit=True,

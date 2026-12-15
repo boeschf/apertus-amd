@@ -1,0 +1,17 @@
+# Warm native GEMM microbenchmark, one MI300A and no model or training.
+nodes = 1
+mem_bind = "local"
+
+[image]
+store = "apertus-amd-images"
+sha256 = "c6430be1510f190e634ac34add34aa20259ac6b2f82edb5b0d7de668d4e6d868"
+
+[environment]
+OMP_NUM_THREADS = "1"
+OPENBLAS_NUM_THREADS = "1"
+
+[procedure]
+kind = "commands"
+timeout = 180
+validation = "../validation/chonk_lm_head_streamk_benchmark.py"
+commands = [["/opt/venv/bin/python3", "-u", "/apertus/validation.py"]]

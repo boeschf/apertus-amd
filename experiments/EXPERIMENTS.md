@@ -909,6 +909,8 @@ The [operator reduction](../artifacts/primus268-qualification/runs/chonk-vpp2-st
 | UCCL EP kernels | 3.712 s |
 | Language-model head, forward and backward together | 1.924 s |
 | Language-model head, backward including loss replay | 1.506 s |
+| Non-head named dense GEMMs | 1.304 s |
+| Native expert GEMMs, including FC1 replay | 1.203 s |
 | All marked replay, excluding language-model-head replay | 0.710 s |
 | FC1 replay GEMM | 0.221 s |
 | Post-combine replay | 0.072 s |
@@ -916,14 +918,64 @@ The [operator reduction](../artifacts/primus268-qualification/runs/chonk-vpp2-st
 | FC2 input-gradient GEMM | 0.112 s |
 | FC2 weight-gradient GEMM | 0.132 s |
 
-The language-model head backward includes **0.859 s** of named GEMMs, **0.238 s** of loss replay, and **0.109 s** of loss gradient work per window.
+The [detailed reduction](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T094136Z-d0109a40/operator-reduction-detail.json) links GPU dispatches to the head scopes through the HIP launch stack, then checks each GEMM's symbol, launch grid, and ordering against the frozen head loops.
+All **256 forward** and **256 backward** head invocations matched the expected GEMM sequence: 16 projection GEMMs for forward and 16 groups of projection replay, dgrad, and 25 wgrad tiles for backward.
+The forward projection accounts for **0.233 s** of the **0.419 s** forward head union.
+The backward union includes **0.231 s** for logits projection replay, **0.346 s** for the hidden-state input gradient, **0.276 s** for vocabulary-tiled weight-gradient GEMMs, **0.238 s** for cross-entropy replay, and **0.109 s** for the loss gradient.
+The weight-gradient value covers GEMMs only, not the FP32 tile adds.
+
+PP3 had **0.231 s** of marked KDA backward and **0.044 s** of named global-attention backward kernels.
+Outside the head, KDA QKV and KDA core replay contributed **0.174 s** and **0.090 s**, and shared-expert replay contributed **0.094 s**.
 The separate optimizer window had **0.602 s** median GPU activity on PP3.
+**1.981 s** of the steady-window GPU activity lacked a direct operator scope, including some recognizable families; this is not idle time.
 These unions overlap; they do not measure exposed update time.
 
-Forward `notify_dispatch` starts near the host launch return on PP3 (median **0.001 ms** across rank-update medians), while its kernel union is **0.864 s** per window.
-Cached dispatch has a **11.196 ms** median host-return-to-kernel-start gap on the same basis.
-This separates a rank-local queue gap from in-kernel activity but does not separate remote peer readiness, device protocol work, or wire time.
+Of the PP3 EP kernel union, a median **2.245 s** had no other recorded GPU kernel active, and **0.887 s** overlapped named GEMMs.
+No scoped head kernel overlapped EP in the 32 sampled windows.
+The signed schedule runs head backward before the paired decoder layers, and head forward after them.
+Forward `notify_dispatch` typically starts near host launch return (median **0.001 ms** across rank-update medians), while the kernel itself takes **10.873 ms** on that basis.
+The forward notification queue gap is not always negligible: the median rank-window p90 is **9.680 ms**.
+Cached backward payload dispatch has a **11.196 ms** median launch-return-to-start gap and an **8.611 ms** median kernel duration.
+These measurements separate local queue delay from in-kernel activity but do not identify remote peer readiness, device protocol work, or wire time.
 Of the 2,560 forward-dispatch consumer waits, 2,482 could be paired to an earlier record on the specified source queue; other EP legs had lower pairing coverage.
+
+The next isolated compute comparison should use the chunked head's exact 512-token BF16 backward, beginning with its long-reduction input-gradient GEMM.
+Compare with the already pinned TunableOp choice; the shape is not untuned.
+Hold chunk size, loss semantics, memory peak, FC2 padding, replay policy, and EP configuration fixed.
+This profile does not authorize a new GPU job or a training speedup claim.
+
+The [hipBLASLt support probe](chonk-lm-head-streamk-support-primus268/experiment.toml) queries baseline `76348` and Stream-K candidate `84216` for BF16 NN `M=3584, N=512, K=200064` in the pinned Primus 26.8 image.
+It checks the returned algorithm and kernel identities and compares required workspace with the actual Torch cap, which the TunableOp wrapper requires the workspace to be strictly below.
+The probe does not launch a GEMM or allocate input or output matrices.
+The [approved frozen command](../artifacts/primus268-qualification/runs/chonk-lm-head-streamk-support-primus268/20261215T110806Z-5cd4df56/review.json) ran as step `807222.1` on one MI300A (`nid002772`), completing in 14 seconds with exit `0:0` and a passing rank receipt.
+The [support receipt](../artifacts/primus268-qualification/runs/chonk-lm-head-streamk-support-primus268/20261215T110806Z-5cd4df56/output/0/hipblaslt-support.json) confirms hipBLASLt 1.4.1 (`39d8d603`) returned one exact result and support status `0` for each ID.
+The baseline resolves to `_SK0_` and the candidate resolves to `_SK3_`; each reports **29,360,128 bytes (28 MiB)** of required workspace, below the **83,886,080-byte (80 MiB)** Torch cap.
+This establishes descriptor support, not GEMM correctness, speed, or measured peak allocation.
+
+The [one-MI300A benchmark](chonk-lm-head-streamk-benchmark-primus268/experiment.toml) runs both exact algorithm IDs on the same seeded BF16 buffers, stream, and 80 MiB workspace allocation.
+It checks both outputs against a full FP32 reference and records Torch allocator peaks separately from 12 counterbalanced timing pairs of eight GEMMs per arm.
+HIP free-memory readings are endpoints, not a measure of transient native allocation peaks.
+The [approved frozen command](../artifacts/primus268-qualification/runs/chonk-lm-head-streamk-benchmark-primus268/20261215T111529Z-1042cc9f/review.json) ran as `807222.2` on `nid002772` and completed in 17 seconds with exit `0:0` and a passing rank receipt.
+The [benchmark receipt](../artifacts/primus268-qualification/runs/chonk-lm-head-streamk-benchmark-primus268/20261215T111529Z-1042cc9f/output/0/hipblaslt-benchmark.json) retains all 24 timing samples.
+Median time per GEMM was **1.9448 ms** for `76348` (range 1.9337–1.9690 ms) and **1.9613 ms** for `84216` (range 1.9488–1.9789 ms).
+Stream-K was slower in **12 of 12 pairs** (median paired baseline/candidate ratio **0.9930×**).
+Both arms passed the FP32 reference check before and after timing, with relative L2 error **0.001659** and zero elements outside tolerance.
+Neither arm increased the Torch allocator peak above its pre-launch level, and both used the same 28 MiB required workspace.
+Keep `76348`; do not spend a Chonk training allocation on `84216` based on this result.
+
+The direct decoder replay screens use the same 16-node PP4/VPP2, 24-SM warm timing setup as `806167` and differ from it by one flag removal each.
+The [FC1-off recipe](chonk-vpp2-ep24-fc1-off-warm26-primus268/experiment.toml) retains local post-combine replay.
+The [post-combine-off recipe](chonk-vpp2-ep24-post-combine-off-warm26-primus268/experiment.toml) retains FC1 replay.
+No separate fit or component GPU run precedes these 26-update timing screens; a result requires the full 11–26 window and the normal rank, cache, and finite-update checks.
+The approved [FC1-off command](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-fc1-off-warm26-primus268/20261215T124256Z-bd1979b1/review.json) submitted `807506` on the 16 pinned `cscs` hosts.
+The [rank log](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-fc1-off-warm26-primus268/20261215T124256Z-bd1979b1/output/rank-63.log) records one finite, unskipped update at **556.83 tokens/s/GPU**, during warm-up.
+The [launcher log](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-fc1-off-warm26-primus268/20261215T124256Z-bd1979b1/output/launcher.log) records two OOM kills in step `807506.0` and identifies `nid002964` (PP2, ranks 44–47) with an out-of-memory exit before update 2 completed.
+The arm did not reach the timing window; keep FC1 replay enabled at this layout and memory budget.
+The approved [post-combine-off command](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-post-combine-off-warm26-primus268/20261215T124303Z-6a5f4f8c/review.json) started as `807511` after `807506` ended and all pinned hosts were free.
+The [rank log](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-post-combine-off-warm26-primus268/20261215T124303Z-6a5f4f8c/output/rank-63.log) records one finite, unskipped warm-up update at **567.02 tokens/s/GPU** (**462.323 s**).
+The [launcher log](../artifacts/primus268-qualification/runs/chonk-vpp2-ep24-post-combine-off-warm26-primus268/20261215T124303Z-6a5f4f8c/output/launcher.log) records two OOM kills in step `807511.0` and an out-of-memory exit on `nid002924` (PP0, ranks 8–11) before update 2 completed.
+The job failed after 13 minutes 25 seconds and did not reach the 11–26 timing window.
+Keep both replays enabled at this layout and memory budget; neither rollback produced a steady-state throughput result.
 
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.

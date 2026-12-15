@@ -87,10 +87,15 @@ FC2_PRIMUS_SEED = "chonk-vpp2-fc2pad-perf-seed-m07e5bd2a4001-ic6430be1510f"
 FC2_PRIMUS_LAYER37 = "chonk-vpp2-layer37-warm26-primus268"
 FC2_PRIMUS_FORCED_CONTROL = "chonk-vpp2-801165-layout-forced-warm26-primus268"
 FC2_PRIMUS_EP24 = "chonk-vpp2-uccl-ep24-warm26-primus268"
+FC2_PRIMUS_REPLAY_OFF = {
+    "chonk-vpp2-ep24-fc1-off-warm26-primus268": (REPLAY_FLAG, POST_COMBINE_FLAG),
+    "chonk-vpp2-ep24-post-combine-off-warm26-primus268": (POST_COMBINE_FLAG, "--eager-nccl-init"),
+}
 FC2_PRIMUS_STAGE_EP = "chonk-vpp2-stage-ep-rocprof-primus268"
 FC2_PRIMUS_EP24_FLAGS = ("--moe-deepep-num-sms", "24")
 UCCL_EP_TUPLE_OVERRIDES = ("UCCL_EP_DISPATCH_CONFIG", "UCCL_EP_COMBINE_CONFIG")
-FC2_PRIMUS_FORCED_PROFILES = (FC2_PRIMUS_LAYER37, FC2_PRIMUS_FORCED_CONTROL, FC2_PRIMUS_EP24, FC2_PRIMUS_STAGE_EP)
+FC2_PRIMUS_FORCED_PROFILES = (FC2_PRIMUS_LAYER37, FC2_PRIMUS_FORCED_CONTROL, FC2_PRIMUS_EP24,
+                             *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP)
 FC2_PRIMUS_PROFILES = (FC2_PRIMUS_SEED, FC2_PRIMUS_PERF, *FC2_PRIMUS_FORCED_PROFILES)
 FC2_PRIMUS_GENERATION = "fa21471d9cc70515d25075b92b4f82022629e77336ff15c2c8c6f2296dd9fbae"
 FC2_PRIMUS_PAYLOAD = "b1b93d3b40758bdfb50c861186f4c464e5a2c9f86f65312c353981e6307e60d6"
@@ -4444,6 +4449,7 @@ def fc2_quiet_performance_profile(frozen):
         FC2_PRIMUS_LAYER37: (FC2_PRIMUS_LAYER37_ARGS,),
         FC2_PRIMUS_FORCED_CONTROL: (FC2_PRIMUS_FORCED_CONTROL_ARGS,),
         FC2_PRIMUS_EP24: (FC2_PRIMUS_LAYER37_ARGS, FC2_PRIMUS_FORCED_CONTROL_ARGS),
+        **dict.fromkeys(FC2_PRIMUS_REPLAY_OFF, (FC2_PRIMUS_LAYER37_ARGS,)),
         FC2_PRIMUS_STAGE_EP: (FC2_PRIMUS_LAYER37_ARGS,),
     }.get(name, (FC2_QUIET_ARGS,))
     stream_wait = name in FC2_STREAM_WAIT_PROFILES
@@ -4452,10 +4458,15 @@ def fc2_quiet_performance_profile(frozen):
     seed = name == FC2_PRIMUS_SEED
     cold = stream_wait or image_parity or seed
     args = frozen["args"].copy()
-    if name in (FC2_PRIMUS_EP24, FC2_PRIMUS_STAGE_EP):
+    if name in (FC2_PRIMUS_EP24, *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP):
         if tuple(args[-2:]) != FC2_PRIMUS_EP24_FLAGS:
             raise ValueError("24-SM Chonk run requires the exact appended EP SM override")
         del args[-2:]  # The remaining argv must match the reviewed stock layout.
+    if name in FC2_PRIMUS_REPLAY_OFF:
+        removed, next_flag = FC2_PRIMUS_REPLAY_OFF[name]
+        if any(arg.split("=", 1)[0] == removed for arg in args) or args.count(next_flag) != 1:
+            raise ValueError("replay-off screen requires removal of exactly the selected replay flag")
+        args.insert(args.index(next_flag), removed)
     if name == FC2_PRIMUS_STAGE_EP:
         if option(args, "--train-iters") != str(PROFILE_STEPS):
             raise ValueError("stage/EP profile requires exactly four updates")
@@ -6167,8 +6178,8 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
             or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
             or ((eager or frozen["experiment"] in FC2_COLD_SCREENS) and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
             or (frozen["experiment"] in (*FC2_QUIET_PROFILES, *FC2_COLD_SCREENS) and "TORCH_LOGS" in os.environ)
-            or (frozen["experiment"] in (FC2_PRIMUS_EP24, FC2_PRIMUS_STAGE_EP)
-                and any(k in os.environ for k in UCCL_EP_TUPLE_OVERRIDES))
+             or (frozen["experiment"] in (FC2_PRIMUS_EP24, *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP)
+                 and any(k in os.environ for k in UCCL_EP_TUPLE_OVERRIDES))
             or int(os.environ["WORLD_SIZE"]) != WORLD
             or sha256(Path("/apertus/source/manifest.json")) != manifest):
         raise ValueError("live and frozen timing screen inputs disagree")
@@ -6403,6 +6414,9 @@ def check_timing_screen(run):
         scope = "unbatched FC2 result for updates 11–26 against job 789768; not parity or throughput qualification"
     elif frozen["experiment"] == FC2_PRIMUS_EP24:
         scope = "26-update forced-balanced UCCL EP24 arm; requires comparison to the same-layout stock run"
+    elif frozen["experiment"] in FC2_PRIMUS_REPLAY_OFF:
+        removed = FC2_PRIMUS_REPLAY_OFF[frozen["experiment"]][0]
+        scope = f"26-update EP24 screen with {removed} removed; compare with replay-on 806167"
     elif frozen["experiment"] == FC2_PRIMUS_STAGE_EP:
         scope = "four-update stage/EP attribution; not throughput"
     elif forced:
@@ -6487,7 +6501,7 @@ def check_timing_screen(run):
                 r"(?m)^\s*moe_router_force_load_balancing\s+\.+\s+(\S+)\s*$", rank0_log
             ) != ["True"]:
                 raise ValueError("Chonk run did not report forced-balanced routing")
-            if frozen["experiment"] in (FC2_PRIMUS_EP24, FC2_PRIMUS_STAGE_EP) and re.findall(
+            if frozen["experiment"] in (FC2_PRIMUS_EP24, *FC2_PRIMUS_REPLAY_OFF, FC2_PRIMUS_STAGE_EP) and re.findall(
                 r"(?m)^\s*moe_deepep_num_sms\s+\.+\s+(\S+)\s*$", rank0_log
             ) != [option(frozen["args"], "--moe-deepep-num-sms", "20")]:
                 raise ValueError("Chonk run did not report the requested EP SM count")

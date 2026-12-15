@@ -323,6 +323,23 @@ The memory pressure in `777304` followed the stage when hosts changed.
 Even with the channel cap in `777489`, local NUMA memory fell to **0.1–0.5 GiB** on some nodes.
 In a separate trial, `777345`, `NCCL_RUNTIME_CONNECT=1` did not enable lazy connections on the tested RCCL and Linux 6.4 stack.
 :::
+
+<details class="case-notes">
+<summary>Per-stream GEMM workspaces did not prevent the ROCm stalls</summary>
+
+Andrés’s [GH200 change][gh200-pr] gave each Transformer Engine stream its own workspace for non-grouped GEMMs.
+This addressed a hang when the compute and MoE communication streams shared one cuBLAS workspace.
+The ROCm code uses the same `get_cublas_workspace` name for hipBLASLt.
+Image 910 and the refreshed Primus 26.8 image still cached the non-grouped workspace per device.
+
+The ROCm diagnostics changed workspace ownership at runtime.
+Job `777066` split only the non-grouped workspaces and still logged HSA hardware exceptions in update 2.
+Job `777126` split both general and grouped workspaces and still stalled in update 2.
+The tests did not establish workspace sharing as the cause of the ROCm faults.
+
+[ROCm workspace diagnostics][rocm-workspaces]
+
+</details>
 ::::
 
 :::: {.phase}
@@ -747,6 +764,7 @@ The EP16 component tests did not change the training default.
 [checkpoint]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-swissai-resident-fnuz-i910bfcf936d3/EXECUTION.md#766896-outcome-64-rank-gloo-plan-gather-passed-save-did-not-finalize
 [checkpoint-writers]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-swissai-resident-fnuz-i910bfcf936d3/EXECUTION.md#769488-observations-finite-update-pre-plan-save-failure
 [eager-fit]: https://github.com/boeschf/apertus-amd/blob/main/experiments/chonk-native-fnuz-update2-eager-i910bfcf936d3/experiment.toml
+[rocm-workspaces]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#balanced-random-router-rocm-profile
 [eager-timing]: https://github.com/boeschf/apertus-amd/blob/main/experiments/PERFORMANCE.md#native-fnuz-warm-cache-baseline-2026-12-01
 [gh200-ledger]: https://github.com/boeschf/apertus-amd/blob/main/experiments/EXPERIMENTS.md#gh200-chonk-batched-p2p-reproduction
 [gh200-pr]: https://github.com/boeschf/apertus-amd/pull/5
