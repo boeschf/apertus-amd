@@ -33,6 +33,7 @@ Pages does not include these local evidence files:
 | Stock unbatched and async-batched P2P | `artifacts/investigations/chonk-async-p2p/{UNBATCHED-789768,EP16-PARITY-776922-777069}.md` |
 | Standalone `801165` and failed image parity | `artifacts/investigations/chonk-primus268-image-ab/README.md` and the linked `output/checks.json` and `image-parity-801030-vs-801047.json` |
 | Matched layout jobs `805957` and `806022` | `output/checks.json` in each run linked from the experiment ledger |
+| Matched SM-count jobs `805957` and `806167` | `output/checks.json` in each run linked from the experiment ledger |
 | EP16 `806002` launch sizing and `806007` chunk screen | `ep-tuning-verification.json` in each run linked from the experiment ledger |
 
 ## Pages setup

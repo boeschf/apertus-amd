@@ -18,9 +18,9 @@ The images, Megatron code, and Slurm launcher changed in parallel, first to fit 
 
 ::: {.scorecard}
 ::: {.metric}
-**1,873.87**
+**1,913.94**
 
-tokens/s/GPU on MI300A · updates 11–26 · job `805957`
+tokens/s/GPU on MI300A · updates 11–26 · job `806167`
 :::
 
 ::: {.metric}
@@ -30,7 +30,7 @@ tokens/s/GPU on GH200 · update 3 · job `5530059`
 :::
 
 ::: {.metric}
-**~86%**
+**~88%**
 
 of the reported GH200 rate
 :::
@@ -494,11 +494,11 @@ That result did not qualify the bundled stack or the full model.
 ### Layout and expert communication produced separate results {#layout-ep}
 
 ::: {.phase-result}
-**Matched layout comparison**
+**Matched UCCL SM comparison**
 
-**1,873.87 tokens/s/GPU**
+**1,913.94 tokens/s/GPU**
 
-Job `805957` · updates 11–26 · forced-balanced · **+11.66%** vs. `806022`
+Job `806167` · updates 11–26 · forced-balanced · **+2.14%** vs. stock 20 SMs
 :::
 
 ::: {.lanes}
@@ -553,8 +553,10 @@ No chunk override beat the faster default repeat.
 The matched layout pair changed placement on several stages, not only layer 37.
 Historical job `801165` used normal routing, so it was not the matched control.
 The EP16 component result did not establish a training gain.
-Job `806167` started the 24-SM training test on `10/10/12/10` with both chunk tuples at their defaults.
-That run had no verified throughput result at the time of this update.
+The separate training run `806167` completed 26 finite, unskipped updates and measured **1,913.94 tokens/s/GPU** over updates 11–26.
+It changed only the SM count, from 20 to 24, on layout `10/10/12/10` and kept both chunk tuples at their defaults.
+Throughput was **2.14% higher** than `805957` in this pair.
+The result did not change a training default.
 :::
 ::::
 :::::
@@ -563,9 +565,9 @@ That run had no verified throughput result at the time of this update.
 
 The table covers jobs that reached update 26.
 Andrés’s four-update run and its reproduction measured about 1,750 tokens/s/GPU on updates 3–4, not on updates 11–26.
-All four jobs in the table used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
-Only `805957` and `806022` formed a matched pair.
-The other rates describe standalone runs with different source, image, or routing.
+All five jobs in the table used 64 MI300As, sequence length 4,096, microbatch 2, global batch 4,096, and stock batched pipeline transfers.
+Job `805957` was the reference for two matched comparisons: layout versus `806022` and SM count versus `806167`.
+Jobs `789768` and `801165` were standalone runs.
 Each rate used the total tokens, elapsed time, and GPU count for updates 11–26.
 
 ::: {.throughput-windows}
@@ -573,8 +575,9 @@ Each rate used the total tokens, elapsed time, and GPU count for updates 11–26
 |---|---:|
 | `789768` · image 910 · normal routing · stopped at 26 | 1,670.85 tokens/s/GPU (156.89 s/update) |
 | `801165` · refreshed image · normal routing · 60 updates | 1,676.42 tokens/s/GPU (156.37 s/update) |
-| `805957` · refreshed image · forced-balanced · layout `10/10/12/10` | 1,873.87 tokens/s/GPU (139.894 s/update) |
-| `806022` · refreshed image · forced-balanced · layout `8/11/12/11` | 1,678.19 tokens/s/GPU (156.206 s/update) |
+| `805957` · refreshed image · forced-balanced · layout `10/10/12/10` · 20 SMs | 1,873.87 tokens/s/GPU (139.894 s/update) |
+| `806022` · refreshed image · forced-balanced · layout `8/11/12/11` · 20 SMs | 1,678.19 tokens/s/GPU (156.206 s/update) |
+| `806167` · refreshed image · forced-balanced · layout `10/10/12/10` · 24 SMs | 1,913.94 tokens/s/GPU (136.966 s/update) |
 
 : Aggregate tokens/s/GPU and mean seconds per update for updates 11–26.
 :::
@@ -593,7 +596,7 @@ In [Andrés’s PR #6][fc2], the padded MI300A run `777846` reached about **1,75
 In the historical profiles, PP3 spent **82 vs. 34 ms** per call in FP8 expert matrix multiplications and **169 vs. 84 ms** waiting for expert-parallel peers, on MI300A and GH200 respectively.
 The pipeline bubble was **1.2%** on both.
 
-The later `10/10/12/10` MI300A run measured **1,873.87 tokens/s/GPU** over updates 11–26, about **86%** of that GH200 reference.
+The later `10/10/12/10` MI300A run with 24 SMs measured **1,913.94 tokens/s/GPU** over updates 11–26, about **88%** of that GH200 reference.
 This ratio gives context, not a matched hardware comparison: the layout, timing window, FP8 format, and profiling setup differed.
 
 ## What the runs established {#open-gates}
@@ -605,7 +608,7 @@ The run outcome in `result.json` and the experiment checks in `output/checks.jso
 The full-depth checkpoint trials in this account did not establish restartability.
 The image parity comparison failed even though both arms finished four updates.
 The layout pair measured the effect of placement on this workload, but did not measure an image speedup.
-The EP16 screen measured communication completion time, not training throughput.
+The EP16 screen measured communication completion time; the separate SM-count pair measured training throughput.
 
 The refreshed image did not replace image 910 as the default on the evidence in this account.
 The EP16 component tests did not change the training default.

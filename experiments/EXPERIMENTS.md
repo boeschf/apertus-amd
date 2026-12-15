@@ -809,7 +809,28 @@ The two default-tuple medians averaged **22.176 ms**, within **0.32%** of the St
 Keep the stock tuples; 24 SMs is the only component-screen candidate for a matched Chonk comparison against stock 20 SMs under training overlap.
 The [24-SM training recipe](chonk-vpp2-uccl-ep24-warm26-primus268/experiment.toml) uses the faster `10/10/12/10` placement and appends only `--moe-deepep-num-sms 24` to the workload from stock job `805957`.
 The separately approved [follow-up](../artifacts/primus268-qualification/runs/chonk-vpp2-uccl-ep24-warm26-primus268/20261214T160300Z-1102ee34/review.json) started as Slurm `806167` at 16:10 UTC on 2026-12-14 on the same 16 hosts.
-No UCCL training throughput result or production change follows from the component screens alone.
+Slurm `806167` completed at 17:20:52 UTC with all 26 finite, unskipped updates, 64 rank, warm-cache and CXI receipts, 16 passed CK prewarms, and 16 completed node cleanups.
+The [verified samples](../artifacts/primus268-qualification/runs/chonk-vpp2-uccl-ep24-warm26-primus268/20261214T160300Z-1102ee34/output/checks.json) retain every update; the declared **11–26** window measured **1,913.94 tokens/s/GPU** (**136.966 s/update**, range **136.253–138.900 s**).
+With both UCCL chunk tuples unchanged, 24 SMs gave **2.14% higher training throughput** and saved **2.929 s/update** versus the 20-SM reference `805957` (**1,873.87 tokens/s/GPU**, **139.894 s/update**).
+Every 24-SM update in the comparison window was faster than the fastest 20-SM update.
+This is the highest verified MI300A Chonk throughput in this ledger and selects 24 SMs for the diagnostic; one matched pair does not establish repeatability, numerical parity, or a production default.
+
+#### Bounded stage and expert-parallel profile
+
+The [diagnostic](chonk-vpp2-stage-ep-rocprof-primus268/experiment.toml) uses the `10/10/12/10` layout and 24 SMs selected by the unprofiled comparison.
+It retains the exact signed source and FLA archive, Primus 26.8 image, fixed-seed forced-balanced routing, default UCCL chunk tuples, and read-only warm generation from `806167`.
+The plan uses the same 16 pinned nodes and a **1 h 45 min** allocation with a **90 min** child budget.
+Updates 1–2 have no active trace capture.
+On updates 3 and 4, ROCprof captures calls **33–48** and a separate optimizer region on ranks **0, 16, 32, and 48–63**.
+The PP3 sample covers its full EP16 group; the other stages have one sampled rank each.
+The validator requires all nested call ranges, nonempty kernel traces, the logged SM count, and the ordinary finite-update, CK, warm-cache, component, and rank receipts.
+It does not calculate a throughput window, enable extra call timers, write checkpoints, or publish caches.
+The [exact launch](../artifacts/primus268-qualification/runs/chonk-vpp2-stage-ep-rocprof-primus268/20261215T082944Z-dfaa0ad5/review.json) is frozen and unsubmitted; it requires separate approval.
+
+Attribute EP dispatch/combine, compute overlap, the LM head, replay, KDA, and RMSNorm to the observed calls and rank-local GPU streams.
+Use kernel unions and queue dependencies where the trace identifies them; do not sum overlapping kernels or call time in UCCL “wire time.”
+Use the variation across PP3 peers to detect possible stragglers, but do not compare absolute timestamps across nodes without clock correlation.
+If the trace cannot distinguish late peer arrival from EP progress, or cannot attribute a kernel to an operator, retain that uncertainty and propose a separate bounded marker capture.
 
 The [reduced 24-layer dense-head fit probe](chonk-reduced24-native-fnuz-dense-fit-i910bfcf936d3/experiment.toml) keeps the original full batch and parallel degrees but uses the signed source before output chunking and FC1 replay.
 Job `760023` failed the startup GPU identity rendezvous before training; reduced-model fit was not tested.

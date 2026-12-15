@@ -85,9 +85,10 @@ FC2_PRIMUS_SEED = "chonk-vpp2-fc2pad-perf-seed-m07e5bd2a4001-ic6430be1510f"
 FC2_PRIMUS_LAYER37 = "chonk-vpp2-layer37-warm26-primus268"
 FC2_PRIMUS_FORCED_CONTROL = "chonk-vpp2-801165-layout-forced-warm26-primus268"
 FC2_PRIMUS_EP24 = "chonk-vpp2-uccl-ep24-warm26-primus268"
+FC2_PRIMUS_STAGE_EP = "chonk-vpp2-stage-ep-rocprof-primus268"
 FC2_PRIMUS_EP24_FLAGS = ("--moe-deepep-num-sms", "24")
 UCCL_EP_TUPLE_OVERRIDES = ("UCCL_EP_DISPATCH_CONFIG", "UCCL_EP_COMBINE_CONFIG")
-FC2_PRIMUS_FORCED_PROFILES = (FC2_PRIMUS_LAYER37, FC2_PRIMUS_FORCED_CONTROL, FC2_PRIMUS_EP24)
+FC2_PRIMUS_FORCED_PROFILES = (FC2_PRIMUS_LAYER37, FC2_PRIMUS_FORCED_CONTROL, FC2_PRIMUS_EP24, FC2_PRIMUS_STAGE_EP)
 FC2_PRIMUS_PROFILES = (FC2_PRIMUS_SEED, FC2_PRIMUS_PERF, *FC2_PRIMUS_FORCED_PROFILES)
 FC2_PRIMUS_GENERATION = "fa21471d9cc70515d25075b92b4f82022629e77336ff15c2c8c6f2296dd9fbae"
 FC2_PRIMUS_PAYLOAD = "b1b93d3b40758bdfb50c861186f4c464e5a2c9f86f65312c353981e6307e60d6"
@@ -110,7 +111,7 @@ FC2_SIGNED_SNAPSHOT = (
     "6035039866598c759d46089d97b368d2b270944a388b7f890c771c0f4a139b6a",
 )
 FC2_COLD_SCREENS = (*FC2_STREAM_WAIT_PROFILES, FC2_IMAGE_PARITY, FC2_PRIMUS_SEED)
-PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES, *FC2_QUIET_PROFILES)
+PERFORMANCE_PROFILES = (*EAGER_PERFORMANCE_PROFILES, *(p for p in FC2_QUIET_PROFILES if p != FC2_PRIMUS_STAGE_EP))
 EAGER_ROCPROF = "chonk-pp-balance-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 BATCHED_P2P_ROCPROF = "chonk-pp-balance-batched-p2p-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 VPP4_FIT = "chonk-vpp4-batched-p2p-fit-m0aa4b4f0546b-i910bfcf936d3"
@@ -187,9 +188,9 @@ VPP2_CALLS_ROCPROF = "chonk-vpp2-pp3-calls-rocprof-m0aa4b4f0546b-i910bfcf936d3"
 LOADED_TUNING_PROFILES = (VPP2_BATCHED_TUNED_ROCPROF, VPP2_CALLS_ROCPROF, *MEM_BIND_PROFILES)
 CALL_TIMER_PROFILES = (VPP2_CALLS_ROCPROF, *MEM_BIND_PROFILES)
 ROCPROF_PROFILES = (EAGER_ROCPROF, BATCHED_P2P_ROCPROF, VPP4_ROCPROF, VPP2_OVERLAP_ROCPROF, VPP2_TUNED_ROCPROF,
-                    VPP2_BATCHED_TUNED_ROCPROF, VPP2_CALLS_ROCPROF, VPP2_FC2_PAD_ROCPROF)
+                    VPP2_BATCHED_TUNED_ROCPROF, VPP2_CALLS_ROCPROF, VPP2_FC2_PAD_ROCPROF, FC2_PRIMUS_STAGE_EP)
 # ROCprof on every PP3 rank plus one per other stage, with per-call ranges over CALLS_PROFILE_CALLS calls.
-CALLS_ROCPROF_PROFILES = (VPP2_CALLS_ROCPROF, VPP2_FC2_PAD_ROCPROF)
+CALLS_ROCPROF_PROFILES = (VPP2_CALLS_ROCPROF, VPP2_FC2_PAD_ROCPROF, FC2_PRIMUS_STAGE_EP)
 VPP4_FITS = (VPP4_FIT, VPP4_OVERLAP_FIT, VPP4_OVERLAP_WS, VPP4_OVERLAP_STALL, VPP4_OVERLAP_RELIEF,
              VPP4_OVERLAP_OWNERS, VPP4_OVERLAP_NCCL16)
 VPP4_PROFILES = (*VPP4_FITS, VPP4_ROCPROF)
@@ -4441,6 +4442,7 @@ def fc2_quiet_performance_profile(frozen):
         FC2_PRIMUS_LAYER37: (FC2_PRIMUS_LAYER37_ARGS,),
         FC2_PRIMUS_FORCED_CONTROL: (FC2_PRIMUS_FORCED_CONTROL_ARGS,),
         FC2_PRIMUS_EP24: (FC2_PRIMUS_LAYER37_ARGS, FC2_PRIMUS_FORCED_CONTROL_ARGS),
+        FC2_PRIMUS_STAGE_EP: (FC2_PRIMUS_LAYER37_ARGS,),
     }.get(name, (FC2_QUIET_ARGS,))
     stream_wait = name in FC2_STREAM_WAIT_PROFILES
     image_parity = name == FC2_IMAGE_PARITY
@@ -4448,10 +4450,15 @@ def fc2_quiet_performance_profile(frozen):
     seed = name == FC2_PRIMUS_SEED
     cold = stream_wait or image_parity or seed
     args = frozen["args"].copy()
-    if name == FC2_PRIMUS_EP24:
+    if name in (FC2_PRIMUS_EP24, FC2_PRIMUS_STAGE_EP):
         if tuple(args[-2:]) != FC2_PRIMUS_EP24_FLAGS:
-            raise ValueError("24-SM Chonk screen requires the exact appended EP SM override")
-        del args[-2:]  # Everything left must match one of the two reviewed stock layouts.
+            raise ValueError("24-SM Chonk run requires the exact appended EP SM override")
+        del args[-2:]  # The remaining argv must match the reviewed stock layout.
+    if name == FC2_PRIMUS_STAGE_EP:
+        if option(args, "--train-iters") != str(PROFILE_STEPS):
+            raise ValueError("stage/EP profile requires exactly four updates")
+        # Pin all other argv bytes to the measured 10/10/12/10 layout.
+        args[args.index("--train-iters") + 1] = str(PERFORMANCE_WINDOWS[0][1])
     if unbatched:
         if BATCHED_P2P_FLAG in args or option(args, "--train-iters") != str(PERFORMANCE_WINDOWS[0][1]):
             raise ValueError("unbatched FC2 screen requires stock overlap and exactly 26 updates")
@@ -4471,7 +4478,8 @@ def fc2_quiet_performance_profile(frozen):
         if count:
             args.remove(FC2_STREAM_WAIT_FLAG)
         args[args.index("--train-iters") + 1] = str(EAGER_PERFORMANCE_STEPS)
-    time = PROFILE_TIME if cold else FC2_UNBATCHED_TIME if unbatched or forced else EAGER_PERFORMANCE_TIME
+    time = (PROFILE_TIME if cold or name == FC2_PRIMUS_STAGE_EP else
+            FC2_UNBATCHED_TIME if unbatched or forced else EAGER_PERFORMANCE_TIME)
     resources = dict(nodes=16, gpus_per_node=4, cpus_per_node=192, cpus_per_task=48, memory_gb=0,
                       account="csstaff", partition="mi300", reservation="cscs", nodelist=FC2_PAD_REPRO_HOSTS,
                       time=time,
@@ -5480,13 +5488,16 @@ def call_timing_artifacts(output):
     return summary
 
 
-def profile_artifacts(output, ranks=PROFILE_RANKS):
+def profile_artifacts(output, ranks=PROFILE_RANKS, *, require_calls=False):
     """Require labeled windows and nonempty GPU dispatch evidence for each sampled rank."""
     import sqlite3
 
     traces = []
     labels = {f"apertus-update-{update}-{phase}" for update in PROFILE_UPDATES
               for phase in ("steady", "optimizer")}
+    required = labels | ({f"apertus-update-{u}-call-{c}" for u in PROFILE_UPDATES
+                          for c in range(PROFILE_START_CALL, PROFILE_START_CALL + CALLS_PROFILE_CALLS)}
+                         if require_calls else set())
     for rank in ranks:
         root = output / "rocprof" / f"rank-{rank}"
         receipts = [json.loads((output / f"{label}-rank-{rank}.json").read_text()) for label in labels]
@@ -5497,7 +5508,7 @@ def profile_artifacts(output, ranks=PROFILE_RANKS):
         path, = root.rglob(f"{pid}_results.db")
         with sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
             recorded = {row[0] for row in db.execute("SELECT DISTINCT name FROM regions WHERE name LIKE 'apertus-update-%'")}
-            if not labels <= recorded or not db.execute("SELECT 1 FROM rocpd_kernel_dispatch LIMIT 1").fetchone():
+            if not required <= recorded or not db.execute("SELECT 1 FROM rocpd_kernel_dispatch LIMIT 1").fetchone():
                 raise ValueError(f"empty or incomplete ROCpd trace for rank {rank}")
         traces.append(str(path.relative_to(output)))
     return traces
@@ -5847,7 +5858,8 @@ def run_timing_screen(output, source, entrypoint, argv, frozen):
             or any(os.environ.get(k) != v for k, v in (frozen["environment"] | execution_env).items())
             or ((eager or frozen["experiment"] in FC2_COLD_SCREENS) and "APERTUS_GPU_MEM_CAP_GIB" in os.environ)
             or (frozen["experiment"] in (*FC2_QUIET_PROFILES, *FC2_COLD_SCREENS) and "TORCH_LOGS" in os.environ)
-            or (frozen["experiment"] == FC2_PRIMUS_EP24 and any(k in os.environ for k in UCCL_EP_TUPLE_OVERRIDES))
+            or (frozen["experiment"] in (FC2_PRIMUS_EP24, FC2_PRIMUS_STAGE_EP)
+                and any(k in os.environ for k in UCCL_EP_TUPLE_OVERRIDES))
             or int(os.environ["WORLD_SIZE"]) != WORLD
             or sha256(Path("/apertus/source/manifest.json")) != manifest):
         raise ValueError("live and frozen timing screen inputs disagree")
@@ -6074,6 +6086,8 @@ def check_timing_screen(run):
         scope = "unbatched FC2 result for updates 11–26 against job 789768; not parity or throughput qualification"
     elif frozen["experiment"] == FC2_PRIMUS_EP24:
         scope = "26-update forced-balanced UCCL EP24 arm; requires comparison to the same-layout stock run"
+    elif frozen["experiment"] == FC2_PRIMUS_STAGE_EP:
+        scope = "four-update stage/EP attribution; not throughput"
     elif forced:
         layout = "layer-37 candidate" if frozen["experiment"] == FC2_PRIMUS_LAYER37 else "801165 layout control"
         scope = f"26-update forced-balanced {layout}; not a parity or repeatability result"
@@ -6155,11 +6169,11 @@ def check_timing_screen(run):
             if forced and re.findall(
                 r"(?m)^\s*moe_router_force_load_balancing\s+\.+\s+(\S+)\s*$", rank0_log
             ) != ["True"]:
-                raise ValueError("26-update screen did not report forced-balanced routing")
-            if frozen["experiment"] == FC2_PRIMUS_EP24 and re.findall(
+                raise ValueError("Chonk run did not report forced-balanced routing")
+            if frozen["experiment"] in (FC2_PRIMUS_EP24, FC2_PRIMUS_STAGE_EP) and re.findall(
                 r"(?m)^\s*moe_deepep_num_sms\s+\.+\s+(\S+)\s*$", rank0_log
-            ) != ["24"]:
-                raise ValueError("24-SM Chonk screen did not report the requested EP SM count")
+            ) != [option(frozen["args"], "--moe-deepep-num-sms", "20")]:
+                raise ValueError("Chonk run did not report the requested EP SM count")
             if any(not (output / f"buddyinfo-{rank}.txt").stat().st_size for rank in range(0, WORLD, 4)):
                 raise ValueError("missing node startup telemetry")
         hydrated = []
@@ -6233,7 +6247,8 @@ def check_timing_screen(run):
             result["later_seconds"] = dict(min=min(later), max=max(later), median=median(later), mean=mean(later))
         if frozen["experiment"] in ROCPROF_PROFILES:
             result.update(scope="bounded ROCm traces; not throughput",
-                          traces=profile_artifacts(output, profile_ranks(frozen["experiment"])))
+                          traces=profile_artifacts(output, profile_ranks(frozen["experiment"]),
+                                                   require_calls=frozen["experiment"] == FC2_PRIMUS_STAGE_EP))
         if frozen["experiment"] in CALL_TIMER_PROFILES:
             result["call_timing"] = call_timing_artifacts(output)
         if parity:

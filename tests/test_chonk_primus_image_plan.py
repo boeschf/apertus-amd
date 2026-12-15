@@ -173,6 +173,55 @@ def test_ep24_recipe_uses_the_measured_winning_layout():
     assert all(baseline[k] == tuned[k] for k in baseline.keys() - {"args", "experiment", "validation"})
 
 
+def test_stage_ep_profile_pins_winning_layout_and_24_sms():
+    name = V["FC2_PRIMUS_STAGE_EP"]
+    profile = resolve(ROOT / "experiments" / name, site=ROOT / "config.toml", submit=True,
+                      reservation="cscs", nodelist=V["FC2_PAD_REPRO_HOSTS"], cache_image=True,
+                      cpus_per_task=48, cpu_bind="map_ldom:0,1,2,3", time=V["PROFILE_TIME"],
+                      cache_mode="warm", cache_generation=V["FC2_PRIMUS_GENERATION"])
+    baseline = resolve_forced_arm(V["FC2_PRIMUS_EP24"])
+    profile["source_snapshot"] = baseline["source_snapshot"]
+    baseline["args"][baseline["args"].index("--train-iters") + 1] = "4"
+    assert profile["args"] == baseline["args"]
+    assert V["timing_screen_profile"](profile)
+    assert V["profile_ranks"](name) == (0, 16, 32, *range(48, 64))
+    assert name in V["CALLS_ROCPROF_PROFILES"] and name not in V["PERFORMANCE_PROFILES"]
+    assert name not in V["CALL_TIMER_PROFILES"]
+    assert runtime.compiler_cache_descriptor(profile, "gfx942:sramecc+:xnack-") == (
+        runtime.compiler_cache_descriptor(baseline, "gfx942:sramecc+:xnack-")
+    )
+    with pytest.raises(ValueError, match="exact appended EP SM override"):
+        V["timing_screen_profile"](dict(profile, args=profile["args"][:-2]))
+    for flag, value in (("--train-iters", "5"), ("--pipeline-model-parallel-layout", "Et|t|t|tL")):
+        other = deepcopy(profile)
+        other["args"][other["args"].index(flag) + 1] = value
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](other)
+
+
+def test_stage_ep_trace_requires_every_nested_call_range(tmp_path):
+    sqlite3 = pytest.importorskip("sqlite3")
+    rank, pid = 48, 123
+    root = tmp_path / "rocprof" / f"rank-{rank}"
+    root.mkdir(parents=True)
+    labels = [f"apertus-update-{u}-{kind}" for u in (3, 4) for kind in ("steady", "optimizer")]
+    calls = [f"apertus-update-{u}-call-{c}" for u in (3, 4) for c in range(33, 49)]
+    for label in labels:
+        (tmp_path / f"{label}-rank-{rank}.json").write_text(json.dumps(
+            dict(rank=rank, pid=pid, start_ns=1, end_ns=2)
+        ))
+    with sqlite3.connect(root / f"{pid}_results.db") as db:
+        db.execute("CREATE TABLE regions (name TEXT)")
+        db.executemany("INSERT INTO regions VALUES (?)", [(label,) for label in labels + calls[:-1]])
+        db.execute("CREATE TABLE rocpd_kernel_dispatch (id INTEGER)")
+        db.execute("INSERT INTO rocpd_kernel_dispatch VALUES (1)")
+    with pytest.raises(ValueError, match="incomplete ROCpd trace"):
+        V["profile_artifacts"](tmp_path, (rank,), require_calls=True)
+    with sqlite3.connect(root / f"{pid}_results.db") as db:
+        db.execute("INSERT INTO regions VALUES (?)", (calls[-1],))
+    assert V["profile_artifacts"](tmp_path, (rank,), require_calls=True) == [f"rocprof/rank-{rank}/{pid}_results.db"]
+
+
 def test_image_parity_requires_final_identity_and_each_incremental_sample(tmp_path):
     rank = 0
     hosts = V["FC2_PAD_REPRO_HOSTS"].split(",")

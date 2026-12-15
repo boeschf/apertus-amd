@@ -36,7 +36,7 @@ def _cache_and_binding(profile):
     return dict(options, mem_bind="local" if profile in V["MEM_BIND_PROFILES"] else None)
 
 
-@pytest.mark.parametrize("profile", V["WARM_LAYOUT_PROFILES"])
+@pytest.mark.parametrize("profile", [name for name in V["WARM_LAYOUT_PROFILES"] if name != V["FC2_PRIMUS_STAGE_EP"]])
 def test_profiler_layout_and_launch_guards(profile):
     vpp4 = profile in V["VPP4_PROFILES"]
     time = V["VPP4_TIME"] if vpp4 else V["PROFILE_TIME"]

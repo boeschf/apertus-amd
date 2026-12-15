@@ -20,8 +20,8 @@ Keep profiling separate from uninstrumented throughput, and retain every sample 
 | ID | Opportunity | Status and next decision |
 |---|---|---|
 | 1 | **Width-3584 RMSNorm** | **Low priority as a standalone kernel.** [Historical attribution](#1-width-3584-rmsnorm) found a small general-kernel share on Primus-based image 910. Confirm it in the stage/EP profile rather than allocating a dedicated run. |
-| 2 | **Pipeline stage and virtual-chunk balance** | [One specific boundary candidate](#2-pipeline-stage-and-virtual-chunk-balance): shift layer 37 out of the LM-head chunk if a forced-balanced profile shows PP3 repeatedly limiting throughput and PP2 can take the work. No generic layout sweep or VPP4 rerun. |
-| 3 | **UCCL EP dispatch/combine** | [Knob inventory](#3-uccl-ep-tuning-knobs): start with the shared SM/channel count, then isolate token chunking or proxy queue depth if warranted. Separate late peer arrival, actual transfer, and compute contention under fixed forced-balanced routing. |
+| 2 | **Pipeline stage and virtual-chunk balance** | `10/10/12/10` won the [matched layout screen](#2-pipeline-stage-and-virtual-chunk-balance). Profile the winning layout rather than launch a generic layout sweep or VPP4 rerun. |
+| 3 | **UCCL EP dispatch/combine** | [Component screens](#3-uccl-ep-tuning-knobs) favored 24 SMs and found no chunk winner. The matched training screen measured **+2.14%** at 24 SMs; profile that setting to distinguish exposed EP wait, compute overlap, and possible late peers. |
 | 4 | **Async pipeline P2P** | Old variants parked: async batching failed training parity, stock unbatched overlap slowed the partial window and OOMed, and stream-wait-only OOMed before parity finished. Review a new design with producer/consumer ordering, storage lifetime, and final drain; consider directional communicators independently only when the trace justifies them. |
 | 5 | **LM head and cross-entropy** | Keep token chunking (isolated incremental peak **9.24→4.06 GiB**). Measure final-stage projection/replay and logits traffic; consider chunk-size or fused loss/backward changes without restoring the dense allocation. |
 | 6 | **Less recomputation** | Price FC1 replay, local post-combine projection/add replay, and KDA/QKV/shared-expert recomputes independently. Post-combine replay is local, not another EP exchange. Spend memory only where worst-rank and NUMA headroom support it. |
@@ -30,7 +30,8 @@ Keep profiling separate from uninstrumented throughput, and retain every sample 
 | 9 | **SSSGLU, routing, and permutation** | Preserve routing decisions and FP32 probability gradients. Resolve the earlier weighted SSSGLU compiler-specialization failure before timing. Keep the unproven output-gate fusion parked. |
 | 10 | **Optimizer, accumulation, and launches** | Measure `md_decoupling`/Muon, grad-reduce drain, and FP32 accumulation adds. Consider workspace reuse or batched same-shape updates before reopening fused accumulation. Consider partial graph capture only if traces expose CPU launch gaps in stable compute regions. |
 
-Current order: attribute **2/3**, include **1** in that profile, and choose the largest exposed opportunity among stage balance, the LM head, and EP.
+Current order: use the [bounded stage/EP profile](EXPERIMENTS.md#bounded-stage-and-expert-parallel-profile) on the measured `10/10/12/10`, 24-SM configuration to attribute **2/3** and include **1**.
+Choose the next change from the largest exposed opportunity among stage balance, the LM head, replay, and EP.
 Design review for **4** can proceed independently, but this backlog does not authorize a launch.
 
 ## 1. Width-3584 RMSNorm
@@ -68,8 +69,8 @@ uv run --locked python experiments/validation/chonk_rmsnorm_trace.py "$trace_dir
 
 ### Next decision: include RMSNorm in the stage/EP profile
 
-- Include RMSNorm attribution in the **stage/EP diagnostic**, separate from throughput, using the signed source and image from `801165`, stock PP, fixed-seed forced-balanced routing, and a verified compatible read-only warm generation.
-  Start from the existing bounded ROCprof steady-call capture: sample one rank per PP stage on calls 33–48 in updates 3 and 4, after two unprofiled warm-up updates.
+- Include RMSNorm attribution in the **stage/EP diagnostic**, separate from throughput, using the matched `10/10/12/10` timing stack, stock PP, fixed-seed forced-balanced routing, and its verified read-only warm generation.
+  The bounded ROCprof recipe covers one rank each on PP0–PP2 and all 16 PP3 ranks on calls 33–48 in updates 3 and 4, after two updates without active trace capture.
   The signed schedule helpers predict eight forwards and eight backwards per virtual chunk in that window on each stage; report actual coverage and observations by chunk.
 - Attribute forward, backward, and dgamma finalize separately; distinguish the width-3584 calls from head-dim-128 and any other norms.
   If symbols alone leave ambiguity, add bounded host-side shape/site markers for attribution only, without GPU fences, tensor copies, or extending lifetimes.
@@ -165,4 +166,5 @@ If wins disappear under overlap, stop instead of expanding the search.
 Keep FIFO depth at 8 unless evidence points to proxy queueing, and leave compile-time thread counts and other build switches out of this runtime campaign.
 The verified [SM-count screen](EXPERIMENTS.md#uccl-ep16-runtime-tuning), Slurm `806002`, selected 24 SMs for the next component screen: **22.105 ms** versus **25.481–25.647 ms** for stock, with **0.165 ms** stock drift.
 The [chunk screen](EXPERIMENTS.md#uccl-ep16-runtime-tuning), Slurm `806007`, reproduced the 24-SM default-tuple median within **0.32%** and found no chunk winner, so keep stock tuples.
-The only remaining candidate is 24 versus stock 20 SMs under matched Chonk overlap, after selecting the layout; the component result does not establish a production change or predict training throughput.
+The matched training screen selected 24 SMs on `10/10/12/10`: job `806167` measured **1,913.94 tokens/s/GPU** versus **1,873.87** in stock 20-SM job `805957` over updates **11–26**.
+The **2.14%** throughput gain is a result for this pair, not a default change or a repeatability claim.
