@@ -447,3 +447,83 @@ def test_image_parity_requires_final_identity_and_each_incremental_sample(tmp_pa
     (tmp_path / "image-parity-rank-0-update-2.json").unlink()
     with pytest.raises(FileNotFoundError):
         V["p2p_parity_rank"](tmp_path, rank, False, hosts, image)
+
+
+def test_combined_pr138_seed_and_warm26_plan_and_cache_identity():
+    keys = ("tree", "sha256", "manifest_sha256")
+    snapshot = dict(zip(keys, V["COMBINED_PR138_SNAPSHOT"], strict=True))
+    cold = resolve(ROOT / "experiments" / V["COMBINED_PR138_SEED"], site=ROOT / "config.toml", submit=True,
+                   time=V["PROFILE_TIME"], cache_mode="cold")
+    cold["source_snapshot"] = snapshot
+    assert V["timing_screen_profile"](cold)
+    assert cold["source"]["commit"] == V["COMBINED_PR138_SOURCE"]
+    assert V["COMBINED_PR138_SEED"] not in V["PERFORMANCE_PROFILES"]
+    assert V["COMBINED_PR138_SEED"] in V["CALL_TIMER_PROFILES"]
+
+    warm4 = resolve(ROOT / "experiments" / V["COMBINED_PR138_SEED"], site=ROOT / "config.toml", submit=True,
+                    time="00:40:00", cache_mode="warm", cache_generation=V["COMBINED_PR138_WARM_PIN"][0])
+    warm4["source_snapshot"] = snapshot
+    assert V["timing_screen_profile"](warm4)
+
+    warm26 = resolve(ROOT / "experiments" / V["COMBINED_PR138_TIMING"], site=ROOT / "config.toml", submit=True,
+                     time=V["FC2_UNBATCHED_TIME"], cache_mode="warm",
+                     cache_generation=V["COMBINED_PR138_WARM_PIN"][0])
+    warm26["source_snapshot"] = snapshot
+    assert V["timing_screen_profile"](warm26)
+    assert V["COMBINED_PR138_TIMING"] in V["PERFORMANCE_PROFILES"]
+    assert V["COMBINED_PR138_TIMING"] not in V["CALL_TIMER_PROFILES"]
+
+    target = "gfx942:sramecc+:xnack-"
+    assert runtime.compiler_cache_descriptor(cold, target) == runtime.compiler_cache_descriptor(warm26, target)
+
+    bad_layout = warm26["args"].copy()
+    bad_layout[bad_layout.index("--pipeline-model-parallel-layout") + 1] = V["COMBINED_10101210_LAYOUT"]
+    no_mlp = [arg for arg in warm26["args"] if arg != "mlp"]
+    for drift in (
+        dict(warm26, args=bad_layout),
+        dict(warm26, args=no_mlp),
+        dict(warm26, cache=dict(warm26["cache"], mode="cold", generation=None)),
+        dict(warm26, cache=dict(warm26["cache"], generation=V["FC2_PRIMUS_GENERATION"])),
+    ):
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](drift)
+
+
+def test_combined_pr138_lce4096_nocomgr_seed_and_warm26_plan_and_cache_identity():
+    keys = ("tree", "sha256", "manifest_sha256")
+    snapshot = dict(zip(keys, V["COMBINED_PR138_SNAPSHOT"], strict=True))
+    cold = resolve(ROOT / "experiments" / V["COMBINED_PR138_LCE4096_SEED"], site=ROOT / "config.toml", submit=True,
+                   time=V["PROFILE_TIME"], cache_mode="cold")
+    cold["source_snapshot"] = snapshot
+    assert V["timing_screen_profile"](cold)
+    assert cold["environment"]["AMD_COMGR_CACHE"] == "0"
+    assert cold["gemm_tuning"]["tunableop"]["sha256"] == (
+        "d021b34aae5353173ca26416104fdd3401e3705053d80ed2a756dbba664a7359"
+    )
+    assert V["COMBINED_PR138_LCE4096_SEED"] not in V["PERFORMANCE_PROFILES"]
+    assert V["COMBINED_PR138_LCE4096_SEED"] in V["CALL_TIMER_PROFILES"]
+
+    warm26 = resolve(ROOT / "experiments" / V["COMBINED_PR138_LCE4096_TIMING"], site=ROOT / "config.toml", submit=True,
+                     time=V["FC2_UNBATCHED_TIME"], cache_mode="warm",
+                     cache_generation=V["COMBINED_PR138_LCE4096_WARM_PIN"][0])
+    warm26["source_snapshot"] = snapshot
+    assert V["timing_screen_profile"](warm26)
+    assert V["COMBINED_PR138_LCE4096_TIMING"] in V["PERFORMANCE_PROFILES"]
+    assert V["COMBINED_PR138_LCE4096_TIMING"] not in V["CALL_TIMER_PROFILES"]
+
+    target = "gfx942:sramecc+:xnack-"
+    descriptor = runtime.compiler_cache_descriptor(cold, target)
+    assert descriptor == runtime.compiler_cache_descriptor(warm26, target)
+    assert cache.identity(descriptor) == "4e1f2f0396d3cdbf7f6d148c8d3889025f5ee71fd403ff453be265ea41984137"
+
+    env_no_comgr = {k: v for k, v in warm26["environment"].items() if k != "AMD_COMGR_CACHE"}
+    old_gemm = deepcopy(warm26["gemm_tuning"])
+    old_gemm["tunableop"]["sha256"] = "039ab16f0c22ed6162568d1cffbc74b43091f755839b3db9cb0b684fcfd2aa0a"
+    for drift in (
+        dict(warm26, environment=env_no_comgr),
+        dict(warm26, gemm_tuning=old_gemm),
+        dict(warm26, cache=dict(warm26["cache"], mode="cold", generation=None)),
+        dict(warm26, cache=dict(warm26["cache"], generation=V["COMBINED_PR138_WARM_PIN"][0])),
+    ):
+        with pytest.raises(ValueError):
+            V["timing_screen_profile"](drift)
